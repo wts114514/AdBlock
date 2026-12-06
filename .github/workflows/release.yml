@@ -129,16 +129,17 @@ jobs:
 
       - name: Build Go sidecar
         shell: bash
+        working-directory: backend
         run: |
           set -e
-          mkdir -p src-tauri/binaries
+          mkdir -p ../src-tauri/binaries
           GOOS=${{ matrix.goos }} \
           GOARCH=${{ matrix.goarch }} \
           CGO_ENABLED=0 \
             go build -trimpath -ldflags="-s -w" \
-              -o "src-tauri/binaries/adblock-backend-${{ matrix.triple }}${{ matrix.ext }}" \
-              ./backend
-          ls -la src-tauri/binaries
+              -o "../src-tauri/binaries/adblock-backend-${{ matrix.triple }}${{ matrix.ext }}" \
+              .
+          ls -la ../src-tauri/binaries
 
       - name: Build frontend
         run: npm run build
