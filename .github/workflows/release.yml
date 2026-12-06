@@ -48,8 +48,32 @@ jobs:
             tauri_target: x86_64-apple-darwin
 
     steps:
+      # A freshly pushed commit is visible to the GitHub API immediately, but
+      # the underlying git objects replicate to the runner's backend node
+      # asynchronously. Fetching the commit SHA before replication finishes
+      # fails with "fatal: couldn't find remote ref <sha>". Poll until the
+      # SHA is advertised before checking out.
+      - name: Wait for commit replication
+        shell: bash
+        run: |
+          repo="https://github.com/${{ github.repository }}.git"
+          sha="${{ github.sha }}"
+          echo "Polling ${repo} for commit ${sha} ..."
+          for i in $(seq 1 40); do
+            if git ls-remote "$repo" 2>/dev/null | grep -Fq "$sha"; then
+              echo "Commit available on attempt ${i}."
+              exit 0
+            fi
+            echo "  not yet replicated (${i}/40); sleeping 15s ..."
+            sleep 15
+          done
+          echo "::error::Commit ${sha} not reachable after 10 minutes"
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -133,8 +157,25 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Wait for commit replication
+        shell: bash
+        run: |
+          repo="https://github.com/${{ github.repository }}.git"
+          sha="${{ github.sha }}"
+          for i in $(seq 1 40); do
+            if git ls-remote "$repo" 2>/dev/null | grep -Fq "$sha"; then
+              echo "Commit available on attempt ${i}."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::Commit ${sha} not reachable after 10 minutes"
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v5
