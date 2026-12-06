@@ -70,10 +70,27 @@ jobs:
           echo "::error::Commit ${sha} not reachable after 10 minutes"
           exit 1
 
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.ref_name }}
+      # This repository uses the SHA-256 object format. actions/checkout runs
+      # `git init` (which defaults to SHA-1) and then `git fetch`, which fails
+      # against a SHA-256 remote with "fatal: mismatched algorithms: client
+      # sha1; server sha256". A plain `git clone` negotiates the remote's
+      # object format and creates a matching local repo, so it works for both
+      # SHA-1 and SHA-256 remotes.
+      - name: Clone repository
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_REF: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+          git clone --depth 1 --branch "${GH_REF}" "$url" .
+          git -c protocol.version=2 fetch --depth 1 origin "${GH_SHA}" || true
+          git checkout --force "${GH_SHA}"
+          git log -1 --oneline
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -172,10 +189,20 @@ jobs:
           echo "::error::Commit ${sha} not reachable after 10 minutes"
           exit 1
 
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.ref_name }}
+      - name: Clone repository
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_REF: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+          git clone --depth 1 --branch "${GH_REF}" "$url" .
+          git -c protocol.version=2 fetch --depth 1 origin "${GH_SHA}" || true
+          git checkout --force "${GH_SHA}"
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v5
