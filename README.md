@@ -223,6 +223,15 @@ Pushing to `main` (or running the workflow manually) triggers
 `permissions: contents: write` is required for the release step and is granted
 to the default `GITHUB_TOKEN`.
 
+> **macOS builds are opt-in.** GitHub does not provision macOS runners for every
+> account by default, and an unavailable runner configuration fails at
+> *Set up job* (`'macos-14-arm64-us-default' is not supported`). To keep the
+> Windows release green, the `build-macos` job is skipped unless you add a
+> repository variable. Go to **Settings → Secrets and variables → Actions →
+> Variables** and create `ENABLE_MACOS` with the value `true`. Once macOS
+> runners are enabled for the account, the workflow will also build and attach
+> the `.dmg` (arm64 + x86_64).
+
 ---
 
 ## License

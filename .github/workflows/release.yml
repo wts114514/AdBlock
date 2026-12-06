@@ -14,40 +14,22 @@ concurrency:
 
 jobs:
   # ------------------------------------------------------------------
-  # Build the desktop app + Go sidecar for each platform.
+  # Windows build: always runs. Produces the .msi + .exe installer.
   # ------------------------------------------------------------------
-  build:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    # macOS arm64 runners must be enabled for the repository (Settings →
-    # Actions → Runners). If they are not yet provisioned for this account the
-    # macOS jobs fail at "Set up job"; mark them non-fatal so the Windows
-    # release still ships. Re-run once macOS runners are enabled.
-    continue-on-error: ${{ contains(matrix.os, 'macos') }}
+  build-windows:
+    name: Build (Windows)
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            goos: windows
+          - goos: windows
             goarch: amd64
             triple: x86_64-pc-windows-msvc
             ext: .exe
             tauri_target: ""
-          - os: macos-14
-            goos: darwin
-            goarch: arm64
-            triple: aarch64-apple-darwin
-            ext: ""
-            tauri_target: ""
-          - os: macos-14
-            goos: darwin
-            goarch: amd64
-            triple: x86_64-apple-darwin
-            ext: ""
-            tauri_target: x86_64-apple-darwin
-
-    steps:
+    # Shared step list is anchored here and reused by the macOS job below.
+    steps: &build-steps
       # A freshly pushed commit is visible to the GitHub API immediately, but
       # the underlying git objects replicate to the runner's backend node
       # asynchronously. Fetching the commit SHA before replication finishes
@@ -160,36 +142,50 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v5
         with:
-          name: adblock-${{ matrix.os }}-${{ matrix.goarch }}
+          name: adblock-${{ runner.os }}-${{ matrix.goarch }}
           if-no-files-found: ignore
           path: |
-            src-tauri/target/**/bundle/msis/*.msi
-            src-tauri/target/**/bundle/nsis/*.exe
-            src-tauri/target/**/bundle/dmg/*.dmg
+            src-tauri/target/**/bundle/**/*.msi
+            src-tauri/target/**/bundle/**/*.exe
+            src-tauri/target/**/bundle/**/*.dmg
 
   # ------------------------------------------------------------------
-  # Assemble a GitHub Release from every built artifact.
+  # macOS build: OPTIONAL. macOS runners are not provisioned for every
+  # account by default (Settings → Actions → Runners). Enable this job by
+  # adding a repository variable ENABLE_MACOS=true
+  # (Settings → Secrets and variables → Actions → Variables).
+  # ------------------------------------------------------------------
+  build-macos:
+    name: Build (macOS)
+    if: ${{ vars.ENABLE_MACOS == 'true' }}
+    runs-on: macos-14
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+            triple: aarch64-apple-darwin
+            ext: ""
+            tauri_target: ""
+          - goos: darwin
+            goarch: amd64
+            triple: x86_64-apple-darwin
+            ext: ""
+            tauri_target: x86_64-apple-darwin
+    steps: *build-steps
+
+  # ------------------------------------------------------------------
+  # Assemble a GitHub Release from every built artifact. Runs as long as the
+  # Windows build succeeded; macOS is optional and skipped by default.
   # ------------------------------------------------------------------
   release:
     name: Publish Release
-    needs: build
+    needs: [build-windows, build-macos]
+    if: ${{ always() && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Wait for commit replication
-        shell: bash
-        run: |
-          repo="https://github.com/${{ github.repository }}.git"
-          sha="${{ github.sha }}"
-          for i in $(seq 1 40); do
-            if git ls-remote "$repo" 2>/dev/null | grep -Fq "$sha"; then
-              echo "Commit available on attempt ${i}."
-              exit 0
-            fi
-            sleep 15
-          done
-          echo "::error::Commit ${sha} not reachable after 10 minutes"
-          exit 1
-
       - name: Clone repository
         shell: bash
         env:
