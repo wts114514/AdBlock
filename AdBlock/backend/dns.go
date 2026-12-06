@@ -1,0 +1,135 @@
+package main
+
+import (
+	"encoding/binary"
+	"net"
+	"strings"
+	"time"
+)
+
+// startDNSServer runs a minimal UDP DNS forwarder that returns 0.0.0.0 for
+// blocked domains and forwards everything else to an upstream resolver.
+func startDNSServer(addr string, engine *Engine) error {
+	conn, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	upstream := "8.8.8.8:53"
+	buf := make([]byte, 4096)
+	for {
+		n, client, err := conn.ReadFrom(buf)
+		if err != nil {
+			continue
+		}
+		msg := make([]byte, n)
+		copy(msg, buf[:n])
+		go handleDNSQuery(conn, client, msg, engine, upstream)
+	}
+}
+
+func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *Engine, upstream string) {
+	if len(msg) < 12 {
+		return
+	}
+	name, qStart := dnsName(msg, 12)
+	// qStart points at the end of the QNAME (the 0 terminator), question ends at qStart+1+4
+	qEnd := qStart + 5
+	if qEnd > len(msg) {
+		forwardDNS(conn, client, msg, upstream)
+		return
+	}
+	qtype := binary.BigEndian.Uint16(msg[qStart+1 : qStart+3])
+	if qtype == 1 && name != "" && engine.MatchHost(strings.TrimSuffix(name, ".")) {
+		resp := buildDNSBlockResponse(msg, qEnd)
+		_, _ = conn.WriteTo(resp, client)
+		return
+	}
+	forwardDNS(conn, client, msg, upstream)
+}
+
+func forwardDNS(conn net.PacketConn, client net.Addr, msg []byte, upstream string) {
+	uconn, err := net.Dial("udp", upstream)
+	if err != nil {
+		return
+	}
+	defer uconn.Close()
+	_ = uconn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := uconn.Write(msg); err != nil {
+		return
+	}
+	buf := make([]byte, 4096)
+	n, err := uconn.Read(buf)
+	if err != nil {
+		return
+	}
+	_, _ = conn.WriteTo(buf[:n], client)
+}
+
+// dnsName reads a (possibly compressed) DNS name starting at offset, returning
+// the dotted name and the offset just past the name within the original buffer.
+func dnsName(msg []byte, offset int) (string, int) {
+	var labels []string
+	pos := offset
+	jumped := false
+	lastPos := offset
+	for {
+		if pos >= len(msg) {
+			break
+		}
+		length := int(msg[pos])
+		if length == 0 {
+			if !jumped {
+				lastPos = pos + 1
+			}
+			break
+		}
+		if length&0xc0 == 0xc0 {
+			if pos+1 >= len(msg) {
+				break
+			}
+			ptr := int(binary.BigEndian.Uint16(msg[pos:pos+2])) & 0x3fff
+			if !jumped {
+				lastPos = pos + 2
+			}
+			pos = ptr
+			jumped = true
+			continue
+		}
+		pos++
+		if pos+length > len(msg) {
+			break
+		}
+		labels = append(labels, string(msg[pos:pos+length]))
+		pos += length
+		if !jumped {
+			lastPos = pos
+		}
+	}
+	return strings.Join(labels, "."), lastPos
+}
+
+func buildDNSBlockResponse(query []byte, qEnd int) []byte {
+	if qEnd > len(query) {
+		qEnd = len(query)
+	}
+	question := query[12:qEnd]
+	resp := make([]byte, 0, 12+len(question)+16)
+	// header
+	resp = append(resp, query[0:2]...)              // ID
+	resp = binary.BigEndian.AppendUint16(resp, 0x8180) // flags
+	resp = binary.BigEndian.AppendUint16(resp, 1)   // QDCOUNT
+	resp = binary.BigEndian.AppendUint16(resp, 1)   // ANCOUNT
+	resp = binary.BigEndian.AppendUint16(resp, 0)   // NSCOUNT
+	resp = binary.BigEndian.AppendUint16(resp, 0)   // ARCOUNT
+	// question
+	resp = append(resp, question...)
+	// answer: name pointer to offset 12, type A, class IN, ttl 60, rdlength 4, 0.0.0.0
+	resp = binary.BigEndian.AppendUint16(resp, 0xc00c)
+	resp = binary.BigEndian.AppendUint16(resp, 1)
+	resp = binary.BigEndian.AppendUint16(resp, 1)
+	resp = binary.BigEndian.AppendUint32(resp, 60)
+	resp = binary.BigEndian.AppendUint16(resp, 4)
+	resp = append(resp, 0, 0, 0, 0)
+	return resp
+}

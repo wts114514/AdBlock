@@ -1,0 +1,233 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ------------------------------------------------------------------
+  # Windows build: always runs. Produces the .msi + .exe installer.
+  # ------------------------------------------------------------------
+  build-windows:
+    name: Build (Windows)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            triple: x86_64-pc-windows-msvc
+            ext: .exe
+            tauri_target: ""
+    # Shared step list is anchored here and reused by the macOS job below.
+    steps: &build-steps
+      # A freshly pushed commit is visible to the GitHub API immediately, but
+      # the underlying git objects replicate to the runner's backend node
+      # asynchronously. Fetching the commit SHA before replication finishes
+      # fails with "fatal: couldn't find remote ref <sha>". Poll until the
+      # SHA is advertised before checking out.
+      - name: Wait for commit replication
+        shell: bash
+        run: |
+          repo="https://github.com/${{ github.repository }}.git"
+          sha="${{ github.sha }}"
+          echo "Polling ${repo} for commit ${sha} ..."
+          for i in $(seq 1 40); do
+            if git ls-remote "$repo" 2>/dev/null | grep -Fq "$sha"; then
+              echo "Commit available on attempt ${i}."
+              exit 0
+            fi
+            echo "  not yet replicated (${i}/40); sleeping 15s ..."
+            sleep 15
+          done
+          echo "::error::Commit ${sha} not reachable after 10 minutes"
+          exit 1
+
+      # This repository uses the SHA-256 object format. actions/checkout runs
+      # `git init` (which defaults to SHA-1) and then `git fetch`, which fails
+      # against a SHA-256 remote with "fatal: mismatched algorithms: client
+      # sha1; server sha256". A plain `git clone` negotiates the remote's
+      # object format and creates a matching local repo, so it works for both
+      # SHA-1 and SHA-256 remotes.
+      - name: Clone repository
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_REF: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+          git clone --depth 1 --branch "${GH_REF}" "$url" .
+          git -c protocol.version=2 fetch --depth 1 origin "${GH_SHA}" || true
+          git checkout --force "${GH_SHA}"
+          git log -1 --oneline
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Rust targets (macOS)
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Install Tauri system dependencies (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Generate source icon
+        run: python3 scripts/gen_icon.py src-tauri/icon.png
+
+      - name: Generate app icons
+        run: npx tauri icon src-tauri/icon.png
+
+      - name: Build Go sidecar
+        shell: bash
+        working-directory: backend
+        run: |
+          set -e
+          mkdir -p ../src-tauri/binaries
+          GOOS=${{ matrix.goos }} \
+          GOARCH=${{ matrix.goarch }} \
+          CGO_ENABLED=0 \
+            go build -trimpath -ldflags="-s -w" \
+              -o "../src-tauri/binaries/adblock-backend-${{ matrix.triple }}${{ matrix.ext }}" \
+              .
+          ls -la ../src-tauri/binaries
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build Tauri bundle
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.tauri_target }}" ]; then
+            npx tauri build --target "${{ matrix.tauri_target }}"
+          else
+            npx tauri build
+          fi
+
+      - name: Show build outputs
+        shell: bash
+        run: find src-tauri/target -path '*/bundle/*' -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) 2>/dev/null || true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: adblock-${{ runner.os }}-${{ matrix.goarch }}
+          if-no-files-found: ignore
+          path: |
+            src-tauri/target/**/bundle/**/*.msi
+            src-tauri/target/**/bundle/**/*.exe
+            src-tauri/target/**/bundle/**/*.dmg
+
+  # ------------------------------------------------------------------
+  # macOS build: OPTIONAL. macOS runners are not provisioned for every
+  # account by default (Settings → Actions → Runners). Enable this job by
+  # adding a repository variable ENABLE_MACOS=true
+  # (Settings → Secrets and variables → Actions → Variables).
+  # ------------------------------------------------------------------
+  build-macos:
+    name: Build (macOS)
+    if: ${{ vars.ENABLE_MACOS == 'true' }}
+    runs-on: macos-14
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+            triple: aarch64-apple-darwin
+            ext: ""
+            tauri_target: ""
+          - goos: darwin
+            goarch: amd64
+            triple: x86_64-apple-darwin
+            ext: ""
+            tauri_target: x86_64-apple-darwin
+    steps: *build-steps
+
+  # ------------------------------------------------------------------
+  # Assemble a GitHub Release from every built artifact. Runs as long as the
+  # Windows build succeeded; macOS is optional and skipped by default.
+  # ------------------------------------------------------------------
+  release:
+    name: Publish Release
+    needs: [build-windows, build-macos]
+    if: ${{ always() && needs.build-windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone repository
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_REF: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+          git clone --depth 1 --branch "${GH_REF}" "$url" .
+          git -c protocol.version=2 fetch --depth 1 origin "${GH_SHA}" || true
+          git checkout --force "${GH_SHA}"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        run: find artifacts -type f | sort
+
+      - name: Compute release tag
+        id: tag
+        shell: bash
+        run: |
+          TAG="v1.0.0.${GITHUB_RUN_NUMBER}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Releasing ${TAG}"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: "AdBlock ${{ steps.tag.outputs.tag }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            artifacts/**/*.msi
+            artifacts/**/*.exe
+            artifacts/**/*.dmg
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

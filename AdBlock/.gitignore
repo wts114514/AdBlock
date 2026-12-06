@@ -1,0 +1,31 @@
+# Node / frontend
+node_modules
+dist
+dist-ssr
+*.local
+
+# Tauri
+src-tauri/target
+src-tauri/binaries
+src-tauri/icons
+src-tauri/icon.png
+src-tauri/gen
+src-tauri/Cargo.lock
+
+# Go
+backend/backend
+backend/backend.exe
+backend/adblock
+backend/adblock.exe
+backend/*.exe
+backend/ca.crt
+backend/ca.key
+backend/filters/
+backend/data/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+.idea
+.vscode
