@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ------------------------------------------------------------------
+  # Build the desktop app + Go sidecar for each platform.
+  # ------------------------------------------------------------------
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            triple: x86_64-pc-windows-msvc
+            ext: .exe
+            tauri_target: ""
+          - os: macos-14
+            goos: darwin
+            goarch: arm64
+            triple: aarch64-apple-darwin
+            ext: ""
+            tauri_target: ""
+          - os: macos-14
+            goos: darwin
+            goarch: amd64
+            triple: x86_64-apple-darwin
+            ext: ""
+            tauri_target: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Rust targets (macOS)
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Install Tauri system dependencies (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Generate source icon
+        run: python3 scripts/gen_icon.py src-tauri/icon.png
+
+      - name: Generate app icons
+        run: npx tauri icon src-tauri/icon.png
+
+      - name: Build Go sidecar
+        shell: bash
+        run: |
+          set -e
+          mkdir -p src-tauri/binaries
+          GOOS=${{ matrix.goos }} \
+          GOARCH=${{ matrix.goarch }} \
+          CGO_ENABLED=0 \
+            go build -trimpath -ldflags="-s -w" \
+              -o "src-tauri/binaries/adblock-backend-${{ matrix.triple }}${{ matrix.ext }}" \
+              ./backend
+          ls -la src-tauri/binaries
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build Tauri bundle
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.tauri_target }}" ]; then
+            npx tauri build --target "${{ matrix.tauri_target }}"
+          else
+            npx tauri build
+          fi
+
+      - name: Show build outputs
+        shell: bash
+        run: find src-tauri/target -path '*/bundle/*' -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) 2>/dev/null || true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: adblock-${{ matrix.os }}-${{ matrix.goarch }}
+          if-no-files-found: ignore
+          path: |
+            src-tauri/target/**/bundle/msis/*.msi
+            src-tauri/target/**/bundle/nsis/*.exe
+            src-tauri/target/**/bundle/dmg/*.dmg
+
+  # ------------------------------------------------------------------
+  # Assemble a GitHub Release from every built artifact.
+  # ------------------------------------------------------------------
+  release:
+    name: Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        run: find artifacts -type f | sort
+
+      - name: Compute release tag
+        id: tag
+        shell: bash
+        run: |
+          TAG="v1.0.0.${GITHUB_RUN_NUMBER}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Releasing ${TAG}"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: "AdBlock ${{ steps.tag.outputs.tag }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            artifacts/**/*.msi
+            artifacts/**/*.exe
+            artifacts/**/*.dmg
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
