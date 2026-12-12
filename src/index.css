@@ -2,19 +2,80 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: dark;
+  --bg: #07090d;
+  --panel: rgba(255, 255, 255, 0.035);
+  --panel-strong: rgba(255, 255, 255, 0.055);
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text: #eef1f6;
+  --text-dim: #9aa3b2;
+  --text-muted: #5d6675;
+  --accent: #2ee6a8;
+}
+
 html,
 body,
 #root {
   height: 100%;
 }
 
-body {
-  margin: 0;
-  background: radial-gradient(1200px 600px at 80% -10%, rgba(34, 197, 94, 0.08), transparent 60%),
-    #0a0a0b;
+* {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Thin custom scrollbar for the log view */
+body {
+  margin: 0;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(900px 420px at 12% -8%, rgba(46, 230, 168, 0.09), transparent 60%),
+    radial-gradient(760px 420px at 96% 0%, rgba(96, 165, 250, 0.055), transparent 62%),
+    radial-gradient(900px 600px at 70% 110%, rgba(192, 132, 252, 0.045), transparent 60%);
+  background-attachment: fixed;
+  color: var(--text);
+  font-feature-settings: "cv02", "cv03", "cv04", "ss01";
+  overflow: hidden;
+}
+
+::selection {
+  background: rgba(46, 230, 168, 0.28);
+  color: #ffffff;
+}
+
+@layer components {
+  .panel {
+    @apply rounded-2xl border border-white/[0.075] bg-white/[0.03] shadow-panel backdrop-blur-xl;
+  }
+
+  .panel-flat {
+    @apply rounded-xl border border-white/[0.07] bg-white/[0.025];
+  }
+
+  .divider {
+    @apply h-px w-full bg-white/[0.07];
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .label-eyebrow {
+    @apply text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500;
+  }
+
+  .focus-ring {
+    @apply outline-none ring-offset-0 focus-visible:ring-2 focus-visible:ring-accent/60;
+  }
+}
+
+/* Refined scrollbars */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
 .scroll-thin::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -23,22 +84,38 @@ body {
   background: transparent;
 }
 .scroll-thin::-webkit-scrollbar-thumb {
-  background: #26262b;
-  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 .scroll-thin::-webkit-scrollbar-thumb:hover {
-  background: #3a3a42;
+  background: rgba(255, 255, 255, 0.18);
+  background-clip: padding-box;
 }
 
-@keyframes pulse-dot {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
+/* Subtle grid backdrop for hero areas */
+.grid-backdrop {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 34px 34px;
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 0%, black 20%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 0%, black 20%, transparent 75%);
 }
-.pulse-dot {
-  animation: pulse-dot 1.6s ease-in-out infinite;
+
+.feed-row {
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.feed-row:hover {
+  background-color: rgba(255, 255, 255, 0.035);
+}
+.feed-row[data-selected="true"] {
+  background-color: rgba(46, 230, 168, 0.07);
+  box-shadow: inset 2px 0 0 0 var(--accent);
+}
+
+.mask-fade-b {
+  mask-image: linear-gradient(to bottom, black 85%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 85%, transparent 100%);
 }

@@ -12,6 +12,9 @@ src-tauri/icon.png
 src-tauri/gen
 src-tauri/Cargo.lock
 
+# Rust engine sidecar
+engine/target
+
 # Go
 backend/backend
 backend/backend.exe

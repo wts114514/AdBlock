@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "AdBlock",
-        "width": 1040,
-        "height": 720,
-        "minWidth": 760,
-        "minHeight": 520,
+        "width": 1280,
+        "height": 820,
+        "minWidth": 980,
+        "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
         "center": true
@@ -38,7 +38,7 @@
     "targets": ["nsis", "msi", "dmg"],
     "category": "Utility",
     "shortDescription": "Local MITM ad and tracker blocker",
-    "longDescription": "AdBlock is an open-source desktop ad blocker. It runs a local HTTP/HTTPS proxy with TLS interception (MITM), parses EasyList/AdGuard filter rules, blocks trackers at the network layer, and injects element-hiding CSS. Built with Go, Tauri and React.",
+    "longDescription": "AdBlock is an open-source desktop ad blocker. It runs a local HTTP/HTTPS proxy with TLS interception (MITM), matches requests with Brave's adblock-rust engine, blocks trackers at the network layer, and injects element-hiding CSS. Built with Go, Rust, Tauri and React.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -46,7 +46,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/adblock-backend"],
+    "externalBin": ["binaries/adblock-backend", "binaries/adblock-engine"],
     "windows": {
       "nsis": {
         "installMode": "perMachine",

@@ -1,0 +1,15 @@
+[package]
+name = "adblock-engine"
+version = "1.0.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "adblock-rust sidecar used by the AdBlock Go proxy"
+
+[dependencies]
+adblock = { version = "0.13", features = ["embedded-domain-resolver"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

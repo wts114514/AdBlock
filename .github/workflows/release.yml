@@ -123,6 +123,22 @@ jobs:
               .
           ls -la ../src-tauri/binaries
 
+      - name: Build adblock-rust engine sidecar
+        shell: bash
+        run: |
+          set -e
+          if [ -n "${{ matrix.tauri_target }}" ]; then
+            cargo build --release --manifest-path engine/Cargo.toml --target "${{ matrix.tauri_target }}"
+            SRC="engine/target/${{ matrix.tauri_target }}/release/adblock-engine"
+          else
+            cargo build --release --manifest-path engine/Cargo.toml
+            SRC="engine/target/release/adblock-engine"
+          fi
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          cp "${SRC}${ext}" "src-tauri/binaries/adblock-engine-${{ matrix.triple }}${ext}"
+          ls -la src-tauri/binaries
+
       - name: Build frontend
         run: npm run build
 

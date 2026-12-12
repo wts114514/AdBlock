@@ -1,289 +1,520 @@
-import { useEffect, useRef, useState } from "react";
-import { api, type LogEntry, type Stats } from "./lib/api";
-import RequestLog from "./components/RequestLog";
-import Rules from "./components/Rules";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "./lib/api";
+import type { Analysis, CAStatus, LogEntry, RulesResponse, Stats, Status } from "./lib/types";
+import type { Page } from "./lib/nav";
+import { formatNumber } from "./lib/format";
+import { Badge, Button, Spinner, Toggle } from "./components/ui";
+import { Icon, type IconName } from "./components/Icon";
+import { DetailDrawer } from "./components/DetailDrawer";
+import type { DetailTarget } from "./components/RequestDetail";
+import { Dashboard } from "./pages/Dashboard";
+import { AnalysisPage } from "./pages/AnalysisPage";
+import { FiltersPage } from "./pages/FiltersPage";
+import { CertificatePage } from "./pages/CertificatePage";
+import { SettingsPage } from "./pages/SettingsPage";
 
-type Tab = "dashboard" | "rules";
+const navItems: Array<{ page: Page; label: string; icon: IconName }> = [
+  { page: "overview", label: "Dashboard", icon: "dashboard" },
+  { page: "analysis", label: "Deep analysis", icon: "chart" },
+  { page: "filters", label: "Filter lists", icon: "filter" },
+  { page: "certificate", label: "Certificate", icon: "lock" },
+  { page: "settings", label: "Settings", icon: "settings" }
+];
 
-interface Bucket {
-  blocked: number;
-  allowed: number;
+const pageLabels: Record<Page, string> = {
+  overview: "Dashboard",
+  analysis: "Deep analysis",
+  filters: "Filter lists",
+  certificate: "Certificate",
+  settings: "Settings"
+};
+
+type ToastTone = "success" | "error" | "info";
+interface ToastState {
+  tone: ToastTone;
+  message: string;
 }
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
+export default function App() {
+  const [page, setPage] = useState<Page>("overview");
+  const [status, setStatus] = useState<Status | null>(null);
+  const [stats, setStats] = useState<Stats>({ blocked: 0, allowed: 0, bytes: 0, rules: 0 });
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [rules, setRules] = useState<RulesResponse | null>(null);
+  const [ca, setCa] = useState<CAStatus | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [booted, setBooted] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [windowMinutes, setWindowMinutes] = useState(30);
+  const [detail, setDetail] = useState<DetailTarget | null>(null);
+  const [detailId, setDetailId] = useState<number | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
-function Sparkline({ buckets }: { buckets: Bucket[] }) {
-  const w = 520;
-  const h = 120;
-  const max = Math.max(1, ...buckets.map((b) => b.blocked + b.allowed));
-  const step = buckets.length > 1 ? w / (buckets.length - 1) : w;
-  const pathFor = (key: "blocked" | "allowed") =>
-    buckets
-      .map((b, i) => {
-        const x = i * step;
-        const y = h - (b[key] / max) * (h - 10) - 5;
-        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-28">
-      <path d={pathFor("allowed")} fill="none" stroke="#3f3f46" strokeWidth="2" />
-      <path d={pathFor("blocked")} fill="none" stroke="#22c55e" strokeWidth="2" />
-    </svg>
+  const lastIdRef = useRef(0);
+  const pausedRef = useRef(paused);
+  const windowRef = useRef(windowMinutes);
+  const toastTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+
+  useEffect(() => {
+    windowRef.current = windowMinutes;
+  }, [windowMinutes]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const showToast = useCallback((tone: ToastTone, message: string) => {
+    setToast({ tone, message });
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 5600);
+  }, []);
+
+  // Global state polling: status, stats, analysis and list metadata.
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+
+    const tick = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const [nextStatus, nextStats, nextAnalysis, nextRules] = await Promise.all([
+          api.status(),
+          api.stats(),
+          api.analysis(windowRef.current),
+          api.rules()
+        ]);
+        if (cancelled) return;
+        setConnected(Boolean(nextStatus));
+        setBooted(true);
+        if (nextStatus) setStatus(nextStatus);
+        if (nextStats) setStats(nextStats);
+        if (nextAnalysis) setAnalysis(nextAnalysis);
+        if (nextRules) setRules(nextRules);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void tick();
+    const id = window.setInterval(tick, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  // Fast log polling so the live feed feels immediate.
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+
+    const tick = async () => {
+      if (cancelled || inFlight || pausedRef.current) return;
+      inFlight = true;
+      try {
+        const after = lastIdRef.current;
+        let data = await api.logs(after);
+        if (cancelled || !data) return;
+        if (data.last_id < after) {
+          // Backend restarted: reset the cursor and reload the buffer.
+          lastIdRef.current = 0;
+          setLogs([]);
+          data = await api.logs(0);
+          if (cancelled || !data) return;
+        }
+        lastIdRef.current = data.last_id;
+        if (data.entries.length > 0) {
+          const incoming = data.entries;
+          setLogs((prev) => {
+            const next = [...prev, ...incoming];
+            return next.length > 800 ? next.slice(next.length - 800) : next;
+          });
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void tick();
+    const id = window.setInterval(tick, 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  // Analysis window switching.
+  useEffect(() => {
+    let cancelled = false;
+    api.analysis(windowMinutes).then((next) => {
+      if (!cancelled && next) setAnalysis(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [windowMinutes]);
+
+  // Certificate trust status.
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const next = await api.caStatus();
+      if (!cancelled && next) setCa(next);
+    };
+    void load();
+    if (page !== "certificate") {
+      return () => {
+        cancelled = true;
+      };
+    }
+    const id = window.setInterval(load, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [page]);
+
+  const navigate = useCallback((next: Page) => {
+    setPage(next);
+    setDetail(null);
+    setDetailId(null);
+  }, []);
+
+  const toggleProtection = useCallback(
+    async (enabled: boolean) => {
+      const res = await api.toggle(enabled);
+      if (!res) {
+        showToast("error", "The local backend is not reachable.");
+        return;
+      }
+      setStatus((prev) => (prev ? { ...prev, enabled: res.enabled } : prev));
+      if (res.error) showToast("error", res.error);
+      else showToast("success", res.enabled ? "Protection enabled." : "Protection paused.");
+    },
+    [showToast]
   );
-}
 
-function StatCard({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: string }) {
+  const toggleRule = useCallback(
+    async (name: string, enabled: boolean) => {
+      const res = await api.toggleRule(name, enabled);
+      if (res) {
+        setRules(res);
+        showToast("success", `${name} ${enabled ? "enabled" : "disabled"}.`);
+      } else {
+        showToast("error", "Could not update the filter list.");
+      }
+    },
+    [showToast]
+  );
+
+  const updateRules = useCallback(async () => {
+    const res = await api.updateRules();
+    if (res) showToast("info", "Downloading filter lists in the background.");
+    else showToast("error", "The local backend is not reachable.");
+  }, [showToast]);
+
+  const installCA = useCallback(async () => {
+    setInstalling(true);
+    try {
+      const res = await api.installCA();
+      if (!res || !res.ok) {
+        throw new Error(res?.error ?? "The backend could not install the certificate.");
+      }
+      const next = await api.caStatus();
+      if (next) {
+        setCa(next);
+        setStatus((prev) => (prev ? { ...prev, mitm: next.mitm } : prev));
+      }
+      showToast(
+        res.trusted ? "success" : "info",
+        res.trusted
+          ? "Root certificate installed and trusted. HTTPS inspection is active."
+          : "Certificate installed. Restart the browser and press Re-check."
+      );
+    } finally {
+      setInstalling(false);
+    }
+  }, [showToast]);
+
+  const recheckCA = useCallback(async () => {
+    const res = await api.caStatus();
+    if (!res) {
+      showToast("error", "The local backend is not reachable.");
+      return;
+    }
+    setCa(res);
+    setStatus((prev) => (prev ? { ...prev, mitm: res.mitm } : prev));
+    showToast(
+      res.trusted ? "success" : "info",
+      res.trusted
+        ? "Certificate is trusted. HTTPS inspection is active."
+        : "Certificate is still not trusted by the operating system."
+    );
+  }, [showToast]);
+
+  const setSysProxy = useCallback(
+    async (enabled: boolean) => {
+      const res = await api.setSysProxy(enabled);
+      if (res?.ok) {
+        showToast("success", enabled ? "System proxy enabled." : "System proxy disabled.");
+        return true;
+      }
+      showToast("error", res?.error ?? "Could not change the system proxy.");
+      return false;
+    },
+    [showToast]
+  );
+
+  const setAutoStart = useCallback(
+    async (enabled: boolean) => {
+      const res = await api.setAutoStart(enabled);
+      if (res?.ok) {
+        showToast("success", enabled ? "AdBlock will launch at login." : "Launch at login disabled.");
+        return true;
+      }
+      showToast("error", res?.error ?? "Could not change the launch-at-login setting.");
+      return false;
+    },
+    [showToast]
+  );
+
+  const openDetail = useCallback((target: DetailTarget, id: number | null = null) => {
+    setDetail(target);
+    setDetailId(id);
+  }, []);
+
+  const closeDetail = useCallback(() => {
+    setDetail(null);
+    setDetailId(null);
+  }, []);
+
+  const engineLabel = status?.engine === "adblock-rust" ? "adblock-rust" : "built-in";
+
   return (
-    <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4 backdrop-blur">
-      <div className="text-xs uppercase tracking-wider text-zinc-500">{label}</div>
-      <div className={`mt-1 text-3xl font-semibold ${tone ?? "text-zinc-100"}`}>{value}</div>
-      {sub ? <div className="mt-0.5 text-xs text-zinc-500">{sub}</div> : null}
+    <div className="flex h-full w-full overflow-hidden">
+      <aside className="flex w-[220px] shrink-0 flex-col border-r border-white/[0.06] bg-ink-900/50 max-lg:w-[72px]">
+        <div className="flex h-14 items-center gap-2.5 px-4 max-lg:justify-center max-lg:px-0">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-ink-950 shadow-[0_0_24px_-6px_rgba(46,230,168,0.8)]">
+            <Icon name="shield" className="size-5" strokeWidth={2.1} />
+          </div>
+          <div className="min-w-0 max-lg:hidden">
+            <div className="truncate text-[13px] font-semibold tracking-tight text-zinc-100">AdBlock</div>
+            <div className="truncate text-[9.5px] text-zinc-500">Local privacy proxy</div>
+          </div>
+        </div>
+
+        <nav className="mt-2 flex flex-col gap-0.5 px-2">
+          {navItems.map((item) => {
+            const active = page === item.page;
+            return (
+              <button
+                key={item.page}
+                onClick={() => navigate(item.page)}
+                title={item.label}
+                className={`focus-ring group flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors max-lg:justify-center max-lg:px-0 ${
+                  active
+                    ? "bg-white/[0.075] text-zinc-100"
+                    : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-300"
+                }`}
+              >
+                <Icon name={item.icon} className="size-4 shrink-0" />
+                <span className="truncate max-lg:hidden">{item.label}</span>
+                {active ? (
+                  <span className="ml-auto size-1.5 rounded-full bg-accent max-lg:hidden" />
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="mt-auto p-3 max-lg:p-2">
+          <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3 max-lg:hidden">
+            <div className="flex items-center justify-between">
+              <span className="label-eyebrow">Engine</span>
+              <Badge tone={status?.engine === "adblock-rust" ? "accent" : "muted"}>{engineLabel}</Badge>
+            </div>
+            <div className="tabular mt-2 text-[11.5px] text-zinc-300">
+              {formatNumber(status?.rules ?? 0)} rules
+            </div>
+            <div className="mt-0.5 text-[10px] text-zinc-600">
+              {status?.mitm ? "HTTPS inspection on" : "CA not trusted"}
+            </div>
+            {!status?.mitm ? (
+              <button
+                onClick={() => navigate("certificate")}
+                className="focus-ring mt-2 flex w-full items-center justify-between rounded-lg bg-warn/10 px-2 py-1.5 text-[10px] font-medium text-warn transition-colors hover:bg-warn/[0.16]"
+              >
+                Fix certificate
+                <Icon name="chevronRight" className="size-3" />
+              </button>
+            ) : null}
+          </div>
+          <div className="mt-2 flex items-center justify-between px-1 max-lg:hidden">
+            <span className="text-[9.5px] text-zinc-600">v{status?.version ?? "1.0.0"}</span>
+            <span className="flex items-center gap-1 text-[9.5px] text-zinc-600">
+              <span className={`size-1.5 rounded-full ${connected ? "bg-accent" : "bg-danger"}`} />
+              {connected ? "Connected" : "Offline"}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] px-4 md:px-5">
+          <div className="flex min-w-0 items-center gap-2 text-[12px]">
+            <span className="text-zinc-600">AdBlock</span>
+            <Icon name="chevronRight" className="size-3 shrink-0 text-zinc-700" />
+            <span className="truncate font-medium text-zinc-300">{pageLabels[page]}</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div
+              className={`hidden items-center gap-1.5 rounded-md border px-2 py-1 text-[10.5px] sm:flex ${
+                connected ? "border-white/[0.07] text-zinc-500" : "border-danger/20 text-danger"
+              }`}
+            >
+              <span
+                className={`size-1.5 rounded-full ${
+                  connected ? "bg-accent animate-pulse-soft" : "bg-danger"
+                }`}
+              />
+              {connected ? "Live" : "Backend offline"}
+            </div>
+            <Button
+              size="icon"
+              variant="ghost"
+              onClick={updateRules}
+              disabled={status?.updating}
+              title="Update filter lists"
+            >
+              {status?.updating ? <Spinner className="size-4" /> : <Icon name="refresh" className="size-4" />}
+            </Button>
+            <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] py-1 pl-2.5 pr-1.5">
+              <span className="hidden text-[10.5px] font-medium text-zinc-400 sm:inline">Protection</span>
+              <Toggle
+                checked={status?.enabled ?? false}
+                onChange={toggleProtection}
+                label="Protection"
+              />
+            </div>
+          </div>
+        </header>
+
+        {booted && !connected ? (
+          <div className="flex items-center gap-2 border-b border-danger/15 bg-danger/[0.06] px-5 py-1.5 text-[11px] text-danger">
+            <span className="size-1.5 rounded-full bg-danger animate-pulse-soft" />
+            Local backend is offline. Waiting for the Go proxy on 127.0.0.1:8081…
+          </div>
+        ) : null}
+
+        <main className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-5 md:py-5">
+          {page === "overview" ? (
+            <Dashboard
+              status={status}
+              stats={stats}
+              analysis={analysis}
+              logs={logs}
+              paused={paused}
+              onTogglePause={() => setPaused((value) => !value)}
+              onNavigate={navigate}
+              onDetail={openDetail}
+              selectedId={detailId}
+            />
+          ) : null}
+          {page === "analysis" ? (
+            <AnalysisPage
+              analysis={analysis}
+              logs={logs}
+              windowMinutes={windowMinutes}
+              onWindowChange={setWindowMinutes}
+              onDetail={(target) => openDetail(target)}
+            />
+          ) : null}
+          {page === "filters" ? (
+            <FiltersPage
+              rules={rules}
+              status={status}
+              updating={Boolean(status?.updating)}
+              onToggleRule={toggleRule}
+              onUpdate={updateRules}
+              onRefresh={() => {
+                void api.rules().then((next) => {
+                  if (next) setRules(next);
+                });
+              }}
+            />
+          ) : null}
+          {page === "certificate" ? (
+            <CertificatePage
+              ca={ca}
+              status={status}
+              installing={installing}
+              onInstall={installCA}
+              onRecheck={recheckCA}
+            />
+          ) : null}
+          {page === "settings" ? (
+            <SettingsPage
+              status={status}
+              updating={Boolean(status?.updating)}
+              onToggleProtection={toggleProtection}
+              onSysProxy={setSysProxy}
+              onAutoStart={setAutoStart}
+              onUpdateRules={updateRules}
+            />
+          ) : null}
+        </main>
+      </div>
+
+      <DetailDrawer target={detail} onClose={closeDetail} />
+
+      {toast ? (
+        <Toast tone={toast.tone} message={toast.message} onClose={() => setToast(null)} />
+      ) : null}
     </div>
   );
 }
 
-export default function App() {
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [stats, setStats] = useState<Stats>({ blocked: 0, allowed: 0, bytes: 0, rules: 0 });
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [tab, setTab] = useState<Tab>("dashboard");
-  const [connected, setConnected] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [history, setHistory] = useState<Bucket[]>([]);
-  const lastID = useRef(0);
-  const prevStats = useRef({ blocked: 0, allowed: 0 });
-
-  // status polling
-  useEffect(() => {
-    let active = true;
-    const tick = async () => {
-      const s = await api.status();
-      if (!active) return;
-      if (s) {
-        setConnected(true);
-        setEnabled(s.enabled);
-      } else {
-        setConnected(false);
-      }
-    };
-    tick();
-    const id = window.setInterval(tick, 3000);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-  }, []);
-
-  // stats polling + history buckets
-  useEffect(() => {
-    let active = true;
-    const tick = async () => {
-      const s = await api.stats();
-      if (!active || !s) return;
-      setStats(s);
-      const dBlocked = Math.max(0, s.blocked - prevStats.current.blocked);
-      const dAllowed = Math.max(0, s.allowed - prevStats.current.allowed);
-      prevStats.current = { blocked: s.blocked, allowed: s.allowed };
-      setHistory((h) => {
-        const next = [...h, { blocked: dBlocked, allowed: dAllowed }];
-        return next.slice(-30);
-      });
-    };
-    tick();
-    const id = window.setInterval(tick, 2000);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-  }, []);
-
-  // log polling
-  useEffect(() => {
-    let active = true;
-    const tick = async () => {
-      const res = await api.logs(lastID.current);
-      if (!active || !res) return;
-      if (res.entries.length) {
-        lastID.current = res.last_id;
-        setLogs((prev) => {
-          const merged = [...prev, ...res.entries];
-          return merged.slice(-400);
-        });
-      }
-    };
-    tick();
-    const id = window.setInterval(tick, 1500);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-  }, []);
-
-  const toggle = async () => {
-    const next = !enabled;
-    const res = await api.toggle(next);
-    if (res) setEnabled(res.enabled);
-  };
-
-  const installCA = async () => {
-    const res = await api.installCA();
-    if (res?.ok) setNotice("Root CA installed. Restart your browser for HTTPS filtering to take effect.");
-    else setNotice(`CA install failed${res?.error ? ": " + res.error : ""}. Install it manually from Settings.`);
-  };
-
-  const total = stats.blocked + stats.allowed;
-  const rate = total > 0 ? Math.round((stats.blocked / total) * 100) : 0;
+function Toast({
+  tone,
+  message,
+  onClose
+}: {
+  tone: ToastTone;
+  message: string;
+  onClose: () => void;
+}) {
+  const styles =
+    tone === "success"
+      ? "border-accent/25 bg-accent/[0.09] text-accent"
+      : tone === "error"
+        ? "border-danger/25 bg-danger/[0.09] text-danger"
+        : "border-sky-400/25 bg-sky-400/[0.09] text-sky-300";
+  const icon = tone === "success" ? "check" : tone === "error" ? "alert" : "info";
 
   return (
-    <div className="min-h-screen text-zinc-100">
-      <header className="sticky top-0 z-10 border-b border-white/5 bg-ink-950/80 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-accent to-emerald-700 font-black text-ink-950">
-              A
-            </div>
-            <div>
-              <div className="text-sm font-semibold leading-tight">AdBlock</div>
-              <div className="text-[11px] text-zinc-500">Local MITM ad & tracker blocker</div>
-            </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <span
-              className={`flex items-center gap-1.5 text-xs ${connected ? "text-accent" : "text-zinc-500"}`}
-            >
-              <span className={`h-2 w-2 rounded-full ${connected ? "bg-accent pulse-dot" : "bg-zinc-600"}`} />
-              {connected ? "Backend online" : "Connecting…"}
-            </span>
-            <button
-              onClick={toggle}
-              className={`relative h-7 w-14 rounded-full transition-colors ${
-                enabled ? "bg-accent" : "bg-zinc-700"
-              }`}
-              aria-label="toggle protection"
-            >
-              <span
-                className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${
-                  enabled ? "left-8" : "left-1"
-                }`}
-              />
-            </button>
-          </div>
-        </div>
-        <nav className="mx-auto flex max-w-6xl gap-1 px-6">
-          {(
-            [
-              ["dashboard", "Dashboard"],
-              ["rules", "Filter Lists"]
-            ] as [Tab, string][]
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              onClick={() => setTab(key)}
-              className={`border-b-2 px-3 py-2 text-sm transition-colors ${
-                tab === key ? "border-accent text-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-300"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
-      </header>
-
-      <main className="mx-auto max-w-6xl px-6 py-6">
-        {notice ? (
-          <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-            {notice}
-            <button className="ml-2 underline" onClick={() => setNotice(null)}>
-              dismiss
-            </button>
-          </div>
-        ) : null}
-
-        {tab === "dashboard" ? (
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-              <StatCard label="Blocked" value={stats.blocked.toLocaleString()} tone="text-accent" />
-              <StatCard label="Allowed" value={stats.allowed.toLocaleString()} />
-              <StatCard label="Block rate" value={`${rate}%`} sub="of all requests" />
-              <StatCard label="Data saved" value={formatBytes(stats.bytes)} sub={`${stats.rules.toLocaleString()} rules`} />
-            </div>
-
-            <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="text-sm font-medium text-zinc-300">Request activity (last 60s)</div>
-                <div className="flex items-center gap-4 text-xs text-zinc-500">
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-accent" /> blocked
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-zinc-600" /> allowed
-                  </span>
-                </div>
-              </div>
-              <Sparkline buckets={history} />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4 lg:col-span-2">
-                <RequestLog logs={logs} />
-              </div>
-              <div className="space-y-4">
-                <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4">
-                  <div className="text-sm font-medium text-zinc-200">System integration</div>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Route all HTTP/HTTPS traffic through AdBlock and run at login.
-                  </p>
-                  <div className="mt-3 space-y-2">
-                    <button
-                      onClick={() => api.setSysProxy(true)}
-                      className="w-full rounded-lg bg-accent px-3 py-2 text-sm font-medium text-ink-950 hover:bg-emerald-400"
-                    >
-                      Enable system proxy
-                    </button>
-                    <button
-                      onClick={() => api.setSysProxy(false)}
-                      className="w-full rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-300 hover:bg-white/5"
-                    >
-                      Disable system proxy
-                    </button>
-                    <button
-                      onClick={() => api.setAutoStart(true)}
-                      className="w-full rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-300 hover:bg-white/5"
-                    >
-                      Start at login
-                    </button>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-red-500/20 bg-red-500/5 p-4">
-                  <div className="text-sm font-medium text-red-300">HTTPS inspection (MITM)</div>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    AdBlock generates a local Root CA. Installing it allows deep HTTPS filtering. Only install on
-                    machines you control.
-                  </p>
-                  <button
-                    onClick={installCA}
-                    className="mt-3 w-full rounded-lg border border-red-500/40 px-3 py-2 text-sm text-red-200 hover:bg-red-500/10"
-                  >
-                    Install Root CA certificate
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <Rules />
-        )}
-      </main>
-
-      <footer className="mx-auto max-w-6xl px-6 py-6 text-center text-xs text-zinc-600">
-        AdBlock · open source · Go + Tauri + React · not affiliated with AdGuard
-      </footer>
+    <div
+      className={`fixed bottom-4 right-4 z-[60] flex max-w-[380px] animate-fade-in items-start gap-2 rounded-xl border px-3 py-2.5 text-[11.5px] shadow-2xl backdrop-blur-xl ${styles}`}
+      role="status"
+    >
+      <Icon name={icon} className="mt-0.5 size-4 shrink-0" />
+      <span className="min-w-0 flex-1 leading-relaxed">{message}</span>
+      <button
+        onClick={onClose}
+        className="focus-ring shrink-0 rounded p-0.5 text-current opacity-60 transition-opacity hover:opacity-100"
+        aria-label="Dismiss notification"
+      >
+        <Icon name="x" className="size-3.5" />
+      </button>
     </div>
   );
 }

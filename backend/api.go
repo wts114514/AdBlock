@@ -3,15 +3,18 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync/atomic"
+	"time"
 )
 
 // API exposes control and telemetry endpoints for the desktop UI.
 type API struct {
-	proxy   *Proxy
-	dataDir string
-	mux     *http.ServeMux
+	proxy    *Proxy
+	dataDir  string
+	mux      *http.ServeMux
 	updating atomic.Bool
 }
 
@@ -25,10 +28,12 @@ func (a *API) routes() {
 	a.mux.HandleFunc("/api/status", a.cors(a.handleStatus))
 	a.mux.HandleFunc("/api/stats", a.cors(a.handleStats))
 	a.mux.HandleFunc("/api/logs", a.cors(a.handleLogs))
+	a.mux.HandleFunc("/api/analysis", a.cors(a.handleAnalysis))
 	a.mux.HandleFunc("/api/toggle", a.cors(a.handleToggle))
 	a.mux.HandleFunc("/api/rules", a.cors(a.handleRules))
 	a.mux.HandleFunc("/api/update", a.cors(a.handleUpdate))
 	a.mux.HandleFunc("/api/cert", a.cors(a.handleCert))
+	a.mux.HandleFunc("/api/ca-status", a.cors(a.handleCAStatus))
 	a.mux.HandleFunc("/api/install-ca", a.cors(a.handleInstallCA))
 	a.mux.HandleFunc("/api/sysproxy", a.cors(a.handleSysProxy))
 	a.mux.HandleFunc("/api/autostart", a.cors(a.handleAutoStart))
@@ -54,10 +59,18 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 }
 
 func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
+	updated := ""
+	if t := a.proxy.engine.LastUpdated(); !t.IsZero() {
+		updated = t.UTC().Format(time.RFC3339)
+	}
 	writeJSON(w, map[string]interface{}{
-		"enabled": a.proxy.enable.Load(),
-		"version": "1.0.0",
-		"rules":   a.proxy.engine.TotalRules(),
+		"enabled":       a.proxy.enable.Load(),
+		"mitm":          a.proxy.mitm.Load(),
+		"version":       "1.0.0",
+		"rules":         a.proxy.engine.TotalRules(),
+		"engine":        a.proxy.engine.EngineKind(),
+		"lists_updated": updated,
+		"updating":      a.updating.Load(),
 	})
 }
 
@@ -77,6 +90,16 @@ func (a *API) handleLogs(w http.ResponseWriter, r *http.Request) {
 		"last_id": a.proxy.logs.LastID(),
 		"entries": entries,
 	})
+}
+
+func (a *API) handleAnalysis(w http.ResponseWriter, r *http.Request) {
+	window := 30 * time.Minute
+	if v := r.URL.Query().Get("minutes"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 1440 {
+			window = time.Duration(n) * time.Minute
+		}
+	}
+	writeJSON(w, a.proxy.logs.Analyze(window))
 }
 
 func (a *API) handleToggle(w http.ResponseWriter, r *http.Request) {
@@ -112,9 +135,14 @@ func (a *API) handleRules(w http.ResponseWriter, r *http.Request) {
 			go func() { _ = a.proxy.engine.Update() }()
 		}
 	}
+	updated := ""
+	if t := a.proxy.engine.LastUpdated(); !t.IsZero() {
+		updated = t.UTC().Format(time.RFC3339)
+	}
 	writeJSON(w, map[string]interface{}{
-		"lists": a.proxy.engine.Lists(),
-		"total": a.proxy.engine.TotalRules(),
+		"lists":        a.proxy.engine.Lists(),
+		"total":        a.proxy.engine.TotalRules(),
+		"last_updated": updated,
 	})
 }
 
@@ -139,17 +167,34 @@ func (a *API) handleCert(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(pem)
 }
 
+func (a *API) handleCAStatus(w http.ResponseWriter, r *http.Request) {
+	trusted := systemTrustsCA(a.dataDir)
+	a.proxy.mitm.Store(trusted)
+	ca := a.proxy.ca
+	writeJSON(w, map[string]interface{}{
+		"trusted":   trusted,
+		"mitm":      trusted,
+		"subject":   ca.Cert.Subject.CommonName,
+		"sha256":    fingerprintSHA256(ca.Cert.Raw),
+		"not_after": ca.Cert.NotAfter.UTC().Format(time.RFC3339),
+		"cert_path": ca.certPath,
+		"platform":  runtime.GOOS,
+	})
+}
+
 func (a *API) handleInstallCA(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	certPath := a.dataDir + "/ca.crt"
+	certPath := filepath.Join(a.dataDir, "ca.crt")
 	if err := InstallCACert(certPath); err != nil {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, map[string]bool{"ok": true})
+	trusted := systemTrustsCA(a.dataDir)
+	a.proxy.mitm.Store(trusted)
+	writeJSON(w, map[string]interface{}{"ok": true, "trusted": trusted})
 }
 
 func (a *API) handleSysProxy(w http.ResponseWriter, r *http.Request) {

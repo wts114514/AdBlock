@@ -227,6 +227,7 @@ type Proxy struct {
 	stats     *Stats
 	logs      *LogBuffer
 	enable    *atomic.Bool
+	mitm      *atomic.Bool
 	transport *http.Transport
 }
 
@@ -270,15 +271,25 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	hostForCert := host
 
 	// Without MITM enabled, just tunnel raw bytes (still can block by host).
-	if !p.enable.Load() || !p.engine.ShouldMITM(host) {
+	// MITM stays off until the root CA is trusted, so ordinary pages always load.
+	if !p.enable.Load() || p.mitm == nil || !p.mitm.Load() || !p.engine.ShouldMITM(host) {
 		if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 			return
 		}
-		if p.engine.MatchHost(host) {
+		if p.enable.Load() && p.engine.MatchHost(host) {
 			p.stats.AddBlocked()
-			p.logs.Append(LogEntry{Method: "CONNECT", Host: host, Path: "", Scheme: "https", Status: 0, Blocked: true})
+			p.logs.Append(LogEntry{
+				Method:       "CONNECT",
+				Host:         host,
+				Scheme:       "https",
+				URL:          "https://" + host + "/",
+				Blocked:      true,
+				Category:     categorizeDomain(host),
+				ResourceType: "document",
+			})
 			return
 		}
+		p.stats.AddAllowed()
 		upstream, err := net.DialTimeout("tcp", r.URL.Host, 15*time.Second)
 		if err != nil {
 			return
@@ -338,27 +349,53 @@ func copyHeader(dst, src http.Header) {
 }
 
 func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, scheme string) {
-	host := r.Host
-	if host == "" {
-		host = r.URL.Host
+	upstreamHost := r.Host
+	if upstreamHost == "" {
+		upstreamHost = r.URL.Host
 	}
-	host = hostOnly(host)
+	host := hostOnly(upstreamHost)
 	if scheme == "" {
 		scheme = "http"
 	}
 	if r.URL.Scheme == "" {
 		r.URL.Scheme = scheme
-		r.URL.Host = host
+	}
+	if r.URL.Host == "" {
+		if upstreamHost != "" {
+			r.URL.Host = upstreamHost
+		} else {
+			r.URL.Host = host
+		}
 	}
 	r.RequestURI = ""
 	r.URL.Opaque = ""
 
 	rawURL := r.URL.String()
-	blocked := p.enable.Load() && p.engine.Match(rawURL)
+	resourceType := inferResourceType(r.Method, rawURL, r.Header)
+	src := sourceHost(r)
+	category := categorizeDomain(host)
+
+	blocked := false
+	rule := ""
+	if p.enable.Load() {
+		blocked, rule = p.engine.MatchDetailed(rawURL, src, resourceType)
+	}
 
 	if blocked {
 		p.stats.AddBlocked()
-		p.logs.Append(LogEntry{Method: r.Method, Host: host, Path: r.URL.Path, Scheme: scheme, Status: 204, Blocked: true, Rule: p.engine.MatchedRule(rawURL)})
+		p.logs.Append(LogEntry{
+			Method:       r.Method,
+			Host:         host,
+			Path:         r.URL.Path,
+			URL:          rawURL,
+			Scheme:       scheme,
+			Status:       http.StatusNoContent,
+			Blocked:      true,
+			Rule:         rule,
+			Category:     category,
+			ResourceType: resourceType,
+			Source:       src,
+		})
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -366,7 +403,12 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, scheme string
 
 	resp, err := p.transport.RoundTrip(r)
 	if err != nil {
-		p.logs.Append(LogEntry{Method: r.Method, Host: host, Path: r.URL.Path, Scheme: scheme, Status: 502, Blocked: false})
+		p.stats.AddAllowed()
+		p.logs.Append(LogEntry{
+			Method: r.Method, Host: host, Path: r.URL.Path, URL: rawURL,
+			Scheme: scheme, Status: http.StatusBadGateway, Blocked: false,
+			Category: category, ResourceType: resourceType, Source: src,
+		})
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return
 	}
@@ -374,17 +416,14 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, scheme string
 
 	// Element hiding: inject CSS into HTML responses.
 	body := resp.Body
-	var injected bool
 	if strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 		if css := p.engine.CSSFor(host); css != "" {
 			if data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20)); err == nil {
 				body = io.NopCloser(strings.NewReader(injectStyle(string(data), css)))
-				injected = true
 				resp.Header.Del("Content-Length")
 			}
 		}
 	}
-	_ = injected
 
 	copyHeader(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
@@ -393,7 +432,11 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, scheme string
 
 	p.stats.AddAllowed()
 	p.stats.AddBytes(cw.n)
-	p.logs.Append(LogEntry{Method: r.Method, Host: host, Path: r.URL.Path, Scheme: scheme, Status: resp.StatusCode, Blocked: false, Bytes: cw.n})
+	p.logs.Append(LogEntry{
+		Method: r.Method, Host: host, Path: r.URL.Path, URL: rawURL,
+		Scheme: scheme, Status: resp.StatusCode, Blocked: false, Bytes: cw.n,
+		Category: category, ResourceType: resourceType, Source: src,
+	})
 }
 
 func injectStyle(html, css string) string {
