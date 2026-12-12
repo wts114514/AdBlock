@@ -12,24 +12,45 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+  CI: true
+
 jobs:
   # ------------------------------------------------------------------
-  # Windows build: always runs. Produces the .msi + .exe installer.
+  # Build every supported target. Each matrix leg uploads its own
+  # installers; the release job collects whatever succeeded.
   # ------------------------------------------------------------------
-  build-windows:
-    name: Build (Windows)
-    runs-on: windows-latest
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - goos: windows
-            goarch: amd64
-            triple: x86_64-pc-windows-msvc
-            ext: .exe
-            tauri_target: ""
-    # Shared step list is anchored here and reused by the macOS job below.
-    steps: &build-steps
+          - name: Windows
+            os: windows-latest
+            platform: desktop
+            artifact: adblock-windows
+            experimental: false
+          - name: macOS
+            os: macos-latest
+            platform: desktop
+            artifact: adblock-macos
+            experimental: false
+          - name: Linux
+            os: ubuntu-latest
+            platform: desktop
+            artifact: adblock-linux
+            experimental: false
+          - name: Android
+            os: ubuntu-latest
+            platform: android
+            artifact: adblock-android
+            experimental: false
+
+    steps:
       # A freshly pushed commit is visible to the GitHub API immediately, but
       # the underlying git objects replicate to the runner's backend node
       # asynchronously. Fetching the commit SHA before replication finishes
@@ -89,125 +110,148 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Add Rust targets (macOS)
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Add Android Rust targets
+        if: matrix.platform == 'android'
+        run: |
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            i686-linux-android \
+            x86_64-linux-android
 
-      - name: Install Tauri system dependencies (Linux only)
-        if: runner.os == 'Linux'
+      - name: Setup Java (Android)
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK (Android)
+        if: matrix.platform == 'android'
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages (Android)
+        if: matrix.platform == 'android'
+        run: |
+          sdkmanager --install \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install Tauri system dependencies (Linux desktop)
+        if: matrix.platform == 'desktop' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Generate source icon
-        run: python3 scripts/gen_icon.py src-tauri/icon.png
+        shell: bash
+        run: python3 scripts/gen_icon.py src-tauri/icon.png || python scripts/gen_icon.py src-tauri/icon.png
 
       - name: Generate app icons
         run: npx tauri icon src-tauri/icon.png
 
-      - name: Build Go sidecar
-        shell: bash
-        working-directory: backend
-        run: |
-          set -e
-          mkdir -p ../src-tauri/binaries
-          GOOS=${{ matrix.goos }} \
-          GOARCH=${{ matrix.goarch }} \
-          CGO_ENABLED=0 \
-            go build -trimpath -ldflags="-s -w" \
-              -o "../src-tauri/binaries/adblock-backend-${{ matrix.triple }}${{ matrix.ext }}" \
-              .
-          ls -la ../src-tauri/binaries
+      - name: Initialize Android project
+        if: matrix.platform == 'android'
+        run: npx tauri android init --ci
 
-      - name: Build frontend
-        run: npm run build
-
-      - name: Build Tauri bundle
+      - name: Build Go sidecars
         shell: bash
         run: |
-          if [ -n "${{ matrix.tauri_target }}" ]; then
-            npx tauri build --target "${{ matrix.tauri_target }}"
+          if [ "${{ matrix.platform }}" = "android" ]; then
+            node scripts/build-sidecars.mjs --android
           else
-            npx tauri build
+            node scripts/build-sidecars.mjs --desktop
           fi
 
-      - name: Show build outputs
+      - name: Configure Android signing
+        if: matrix.platform == 'android'
         shell: bash
-        run: find src-tauri/target -path '*/bundle/*' -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) 2>/dev/null || true
+        run: |
+          set -e
+          PASSWORD="adblock-ci-${GITHUB_RUN_NUMBER}"
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/adblock.keystore" \
+            -storepass "$PASSWORD" \
+            -keypass "$PASSWORD" \
+            -alias upload \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=AdBlock, OU=Release, O=AdBlock, C=US"
+          cd src-tauri/gen/android
+          {
+            echo "password=$PASSWORD"
+            echo "keyAlias=upload"
+            echo "storeFile=$RUNNER_TEMP/adblock.keystore"
+          } > keystore.properties
+
+      - name: Build desktop bundle
+        if: matrix.platform == 'desktop'
+        shell: bash
+        run: npx tauri build
+
+      - name: Build Android APK
+        if: matrix.platform == 'android'
+        shell: bash
+        run: npx tauri android build --apk
+
+      - name: Show build outputs
+        if: always()
+        shell: bash
+        run: |
+          find src-tauri/target -path '*/bundle/*' -type f 2>/dev/null | sort || true
+          find src-tauri/gen/android/app/build/outputs -type f -name '*.apk' 2>/dev/null | sort || true
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v5
         with:
-          name: adblock-${{ runner.os }}-${{ matrix.goarch }}
-          if-no-files-found: ignore
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
           path: |
             src-tauri/target/**/bundle/**/*.msi
             src-tauri/target/**/bundle/**/*.exe
             src-tauri/target/**/bundle/**/*.dmg
+            src-tauri/target/**/bundle/**/*.deb
+            src-tauri/target/**/bundle/**/*.AppImage
+            src-tauri/target/**/bundle/**/*.appimage
+            src-tauri/gen/android/app/build/outputs/apk/**/*.apk
 
   # ------------------------------------------------------------------
-  # macOS build: OPTIONAL. macOS runners are not provisioned for every
-  # account by default (Settings → Actions → Runners). Enable this job by
-  # adding a repository variable ENABLE_MACOS=true
-  # (Settings → Secrets and variables → Actions → Variables).
-  # ------------------------------------------------------------------
-  build-macos:
-    name: Build (macOS)
-    if: ${{ vars.ENABLE_MACOS == 'true' }}
-    runs-on: macos-14
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: darwin
-            goarch: arm64
-            triple: aarch64-apple-darwin
-            ext: ""
-            tauri_target: ""
-          - goos: darwin
-            goarch: amd64
-            triple: x86_64-apple-darwin
-            ext: ""
-            tauri_target: x86_64-apple-darwin
-    steps: *build-steps
-
-  # ------------------------------------------------------------------
-  # Assemble a GitHub Release from every built artifact. Runs as long as the
-  # Windows build succeeded; macOS is optional and skipped by default.
+  # Publish every successfully built installer as a GitHub Release.
+  # Runs even when an individual platform failed, as long as at least
+  # one artifact was produced.
   # ------------------------------------------------------------------
   release:
     name: Publish Release
-    needs: [build-windows, build-macos]
-    if: ${{ always() && needs.build-windows.result == 'success' }}
+    needs: build
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Clone repository
-        shell: bash
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_SHA: ${{ github.sha }}
-          GH_REF: ${{ github.ref_name }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          url="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
-          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
-          git clone --depth 1 --branch "${GH_REF}" "$url" .
-          git -c protocol.version=2 fetch --depth 1 origin "${GH_SHA}" || true
-          git checkout --force "${GH_SHA}"
-
       - name: Download all build artifacts
         uses: actions/download-artifact@v5
         with:
           path: artifacts
+          merge-multiple: true
 
       - name: List artifacts
-        run: find artifacts -type f | sort
+        shell: bash
+        run: |
+          find artifacts -type f | sort
+          count=$(find artifacts -type f | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No artifacts were produced by the build job"
+            exit 1
+          fi
 
       - name: Compute release tag
         id: tag
@@ -225,9 +269,14 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: false
+          fail_on_unmatched_files: false
           files: |
             artifacts/**/*.msi
             artifacts/**/*.exe
             artifacts/**/*.dmg
+            artifacts/**/*.deb
+            artifacts/**/*.AppImage
+            artifacts/**/*.appimage
+            artifacts/**/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

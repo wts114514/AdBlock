@@ -1,0 +1,27 @@
+[package]
+name = "tauri-plugin-adblock-vpn"
+version = "1.0.0"
+description = "Android VpnService bridge for AdBlock"
+authors = ["wts114514"]
+edition = "2021"
+rust-version = "1.77"
+license = "MPL-2.0"
+links = "tauri-plugin-adblock-vpn"
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[package.metadata.platforms.support]
+windows = { level = "none", notes = "System proxy is used on desktop" }
+linux = { level = "none", notes = "System proxy is used on desktop" }
+macos = { level = "none", notes = "System proxy is used on desktop" }
+android = { level = "full", notes = "DNS-level filtering through a VpnService tunnel" }
+ios = { level = "none", notes = "" }

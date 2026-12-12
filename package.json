@@ -3,16 +3,26 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "AdBlock - an open-source, AdGuard-compatible desktop ad blocker (Go MITM proxy + Tauri + React).",
+  "description": "AdBlock - an open-source, AdGuard-compatible ad blocker for desktop and Android (Go MITM proxy + Tauri + React).",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "build:sidecars": "node scripts/build-sidecars.mjs",
+    "build:sidecars:android": "node scripts/build-sidecars.mjs --android",
+    "android:init": "tauri android init",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk",
+    "android:release": "bash scripts/build-android.sh",
     "tauri": "tauri"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "i18next": "^27.2.12",
+    "i18next-browser-languagedetector": "^8.3.1",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-i18next": "^18.0.3"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

@@ -12,6 +12,15 @@ src-tauri/icon.png
 src-tauri/gen
 src-tauri/Cargo.lock
 
+# Tauri mobile plugins
+plugins/*/target
+plugins/*/Cargo.lock
+plugins/*/android/build
+plugins/*/android/.gradle
+*.jks
+*.keystore
+keystore.properties
+
 # Go
 backend/backend
 backend/backend.exe

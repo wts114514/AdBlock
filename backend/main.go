@@ -30,6 +30,7 @@ func main() {
 	dataDir := flag.String("datadir", defaultDataDir(), "data directory for CA cert and filter lists")
 	dnsAddr := flag.String("dns", "", "optional DNS interception server listen address (e.g. :5353)")
 	systemProxy := flag.Bool("sysproxy", false, "enable system proxy on startup")
+	mitm := flag.Bool("mitm", true, "intercept TLS on CONNECT (disable on Android where the CA cannot be system-trusted)")
 	flag.Parse()
 
 	if err := os.MkdirAll(*dataDir, 0o755); err != nil {
@@ -67,6 +68,7 @@ func main() {
 		stats:  stats,
 		logs:   logs,
 		enable: enabled,
+		mitm:   *mitm,
 		transport: &http.Transport{
 			Proxy: nil,
 			DialContext: (&net.Dialer{

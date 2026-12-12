@@ -1,0 +1,151 @@
+{
+  "app": {
+    "name": "AdBlock",
+    "tagline": "Local MITM ad & tracker blocker",
+    "online": "Backend online",
+    "connecting": "Connecting…",
+    "footer": "AdBlock · open source · Go + Tauri + React · not affiliated with AdGuard"
+  },
+  "nav": {
+    "dashboard": "Dashboard",
+    "rules": "Filter Lists",
+    "certificate": "Certificate",
+    "settings": "Settings",
+    "toggleProtection": "Toggle protection"
+  },
+  "common": {
+    "dismiss": "dismiss",
+    "loading": "Loading…",
+    "blocked": "blocked",
+    "notAvailable": "—"
+  },
+  "dashboard": {
+    "blocked": "Blocked",
+    "allowed": "Allowed",
+    "blockRate": "Block rate",
+    "blockRateSub": "of all requests",
+    "dataSaved": "Data saved",
+    "rules": "{{count}} rules",
+    "activity": "Request activity (last 60s)",
+    "legendBlocked": "blocked",
+    "legendAllowed": "allowed",
+    "live": "Live requests",
+    "liveSummary": "{{shown}} shown · {{blocked}} blocked",
+    "autoScroll": "auto-scroll",
+    "empty": "No traffic yet. Enable the system proxy to start capturing requests.",
+    "system": "System integration",
+    "systemDesc": "Route all HTTP/HTTPS traffic through AdBlock and run at login.",
+    "enableProxy": "Enable system proxy",
+    "disableProxy": "Disable system proxy",
+    "startLogin": "Start at login",
+    "mitm": "HTTPS inspection (MITM)",
+    "mitmDesc": "AdBlock generates a local Root CA. Installing it allows deep HTTPS filtering. Only install on machines you control.",
+    "installCA": "Install Root CA certificate",
+    "androidVpn": "Android VPN mode",
+    "androidVpnDesc": "Android needs a VpnService tunnel instead of a system proxy. AdBlock routes DNS through the local Go resolver and forwards HTTP to the Go proxy when apps honour the VPN proxy; HTTPS decryption requires a system-trusted CA (root or Magisk).",
+    "vpnStart": "Start VPN",
+    "vpnStop": "Stop VPN",
+    "vpnRunning": "VPN active",
+    "vpnStopped": "VPN stopped",
+    "vpnUnavailable": "VPN bridge unavailable",
+    "vpnPermission": "Approve the Android VPN permission dialog, then tap Start VPN again."
+  },
+  "rules": {
+    "title": "Filter lists",
+    "subtitle": "{{enabled}} of {{total}} lists enabled · {{count}} rules loaded",
+    "updateNow": "Update now",
+    "updating": "Updating…",
+    "colList": "List",
+    "colRules": "Rules",
+    "colSource": "Source",
+    "colEnabled": "Enabled",
+    "loading": "Loading filter lists…",
+    "toggle": "Toggle {{name}}",
+    "footer": "Rules are downloaded and cached locally. EasyList, EasyPrivacy and AdGuard filters are community-maintained and covered by their own licenses.",
+    "updateFailed": "Could not update the filter list. Check the backend log and try again."
+  },
+  "certificate": {
+    "title": "Root certificate",
+    "subtitle": "Install the AdBlock Root CA to let the local proxy inspect HTTPS traffic.",
+    "cardTitle": "AdBlock Local MITM CA",
+    "cardDesc": "Generated on this device. Keep the private key secret and only trust it on devices you own.",
+    "download": "Download certificate",
+    "install": "Install automatically",
+    "installing": "Installing…",
+    "details": "Certificate details",
+    "subject": "Subject",
+    "fingerprint": "SHA-256 fingerprint",
+    "expires": "Expires",
+    "location": "Certificate file",
+    "steps": "Installation guide",
+    "windows": {
+      "title": "Windows",
+      "steps": [
+        "Download the certificate, then open it and choose Install Certificate.",
+        "Select Local Machine and place it in Trusted Root Certification Authorities.",
+        "Restart the browser so it picks up the new trust store."
+      ]
+    },
+    "macos": {
+      "title": "macOS",
+      "steps": [
+        "Download the certificate and drag it into the System keychain.",
+        "Double-click the certificate, open Trust and set Secure Sockets Layer to Always Trust.",
+        "Restart the browser after closing the keychain dialog."
+      ]
+    },
+    "linux": {
+      "title": "Linux",
+      "steps": [
+        "Copy the certificate to /usr/local/share/ca-certificates/adblock-local-ca.crt as root.",
+        "Run update-ca-certificates (Debian/Ubuntu) or update-ca-trust (Fedora/Arch).",
+        "Restart the browser so it reloads the system trust store."
+      ]
+    },
+    "android": {
+      "title": "Android",
+      "warningTitle": "Important for Android 7.0 and newer",
+      "warning": "Apps do not trust user-installed CAs. Without root or a Magisk module that moves this certificate into the system store, HTTPS decryption cannot work and AdBlock falls back to domain-level blocking through DNS.",
+      "steps": [
+        "Rooted devices: convert ca.crt into a Magisk module and install it, or copy it into /system/etc/security/cacerts with the correct hash name.",
+        "Non-rooted devices: keep the VPN active for DNS-level blocking and use HTTPS filtering on a desktop platform.",
+        "User-installed CAs still work for some browsers, but not for most apps."
+      ]
+    },
+    "securityTitle": "Security notice",
+    "securityBody": "A Root CA can sign certificates for any domain. Install it only on hardware you fully control, keep ca.key private, and remove it from your trust store when you stop using AdBlock."
+  },
+  "settings": {
+    "title": "Settings",
+    "subtitle": "Language, platform and application information.",
+    "language": "Language",
+    "languageDesc": "Follow the system language or pick one manually.",
+    "system": "System default ({{language}})",
+    "english": "English",
+    "chinese": "简体中文",
+    "languageUpdated": "Language updated.",
+    "application": "Application",
+    "platform": "Platform",
+    "version": "Version",
+    "rules": "Active rules",
+    "engine": "Filter engine",
+    "engineBuiltin": "Go matcher (built-in)",
+    "api": "Local API",
+    "about": "About",
+    "aboutDesc": "AdBlock combines a Go HTTP/HTTPS MITM proxy with a Tauri 2 + React interface. It blocks ads and trackers at the network layer and can inject element-hiding CSS.",
+    "source": "Source code"
+  },
+  "errors": {
+    "ca_install_failed": "The certificate could not be installed automatically: {{error}}",
+    "sysproxy_failed": "The system proxy could not be updated: {{error}}",
+    "autostart_failed": "Launch at login could not be updated: {{error}}",
+    "vpn_unavailable": "The Android VPN bridge is not available in this build.",
+    "vpn_permission_required": "Android requires VPN permission before the tunnel can start.",
+    "list_toggle_failed": "The filter list could not be updated."
+  },
+  "notices": {
+    "caInstalled": "Root CA installed. Restart your browser for HTTPS filtering to take effect.",
+    "caInstallFailed": "CA install failed: {{error}}",
+    "caDownloaded": "Certificate download started. Follow the installation guide for your platform."
+  }
+}

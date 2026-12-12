@@ -1,0 +1,5 @@
+"$schema" = "../schemas/desktop-schema.json"
+
+[default]
+description = "Allows the AdBlock UI to query and control the Android VpnService tunnel."
+permissions = ["allow-status", "allow-start", "allow-stop"]

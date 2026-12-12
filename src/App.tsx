@@ -1,9 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type LogEntry, type Stats } from "./lib/api";
+import { useTranslation } from "react-i18next";
+import { api, type ActionResponse, type LogEntry, type Stats } from "./lib/api";
 import RequestLog from "./components/RequestLog";
 import Rules from "./components/Rules";
+import CertificatePage from "./pages/CertificatePage";
+import SettingsPage from "./pages/SettingsPage";
+import { isAndroid } from "./lib/platform";
+import {
+  getVpnStatus,
+  startVpn,
+  stopVpn,
+  vpnSupported,
+  type VpnStatus,
+} from "./lib/vpn";
 
-type Tab = "dashboard" | "rules";
+type Tab = "dashboard" | "rules" | "certificate" | "settings";
 
 interface Bucket {
   blocked: number;
@@ -38,7 +49,17 @@ function Sparkline({ buckets }: { buckets: Bucket[] }) {
   );
 }
 
-function StatCard({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: string }) {
+function StatCard({
+  label,
+  value,
+  sub,
+  tone,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  tone?: string;
+}) {
   return (
     <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4 backdrop-blur">
       <div className="text-xs uppercase tracking-wider text-zinc-500">{label}</div>
@@ -49,6 +70,7 @@ function StatCard({ label, value, sub, tone }: { label: string; value: string; s
 }
 
 export default function App() {
+  const { t } = useTranslation();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [stats, setStats] = useState<Stats>({ blocked: 0, allowed: 0, bytes: 0, rules: 0 });
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -56,6 +78,8 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [history, setHistory] = useState<Bucket[]>([]);
+  const [version, setVersion] = useState("1.0.0");
+  const [vpn, setVpn] = useState<VpnStatus | null>(null);
   const lastID = useRef(0);
   const prevStats = useRef({ blocked: 0, allowed: 0 });
 
@@ -68,6 +92,7 @@ export default function App() {
       if (s) {
         setConnected(true);
         setEnabled(s.enabled);
+        setVersion(s.version);
       } else {
         setConnected(false);
       }
@@ -125,20 +150,64 @@ export default function App() {
     };
   }, []);
 
+  // Android VPN status polling
+  useEffect(() => {
+    if (!isAndroid) return;
+    let active = true;
+    const tick = async () => {
+      const res = await getVpnStatus();
+      if (active && res) setVpn(res);
+    };
+    tick();
+    const id = window.setInterval(tick, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
   const toggle = async () => {
     const next = !enabled;
     const res = await api.toggle(next);
     if (res) setEnabled(res.enabled);
   };
 
-  const installCA = async () => {
-    const res = await api.installCA();
-    if (res?.ok) setNotice("Root CA installed. Restart your browser for HTTPS filtering to take effect.");
-    else setNotice(`CA install failed${res?.error ? ": " + res.error : ""}. Install it manually from Settings.`);
+  const runAction = async (
+    action: Promise<ActionResponse | null>,
+    fallbackCode: string
+  ) => {
+    const res = await action;
+    if (!res) {
+      setNotice(t("app.connecting"));
+      return;
+    }
+    if (!res.ok) {
+      setNotice(t(`errors.${res.code ?? fallbackCode}`, { error: res.error ?? "" }));
+    }
+  };
+
+  const handleVpn = async () => {
+    const running = vpn?.status === "running";
+    const res = running ? await stopVpn() : await startVpn();
+    if (!res) {
+      setNotice(t("errors.vpn_unavailable"));
+      return;
+    }
+    setVpn(res);
+    if (!running && res.status === "permission_required") {
+      setNotice(t("dashboard.vpnPermission"));
+    }
   };
 
   const total = stats.blocked + stats.allowed;
   const rate = total > 0 ? Math.round((stats.blocked / total) * 100) : 0;
+
+  const tabs: [Tab, string][] = [
+    ["dashboard", t("nav.dashboard")],
+    ["rules", t("nav.rules")],
+    ["certificate", t("nav.certificate")],
+    ["settings", t("nav.settings")],
+  ];
 
   return (
     <div className="min-h-screen text-zinc-100">
@@ -149,8 +218,8 @@ export default function App() {
               A
             </div>
             <div>
-              <div className="text-sm font-semibold leading-tight">AdBlock</div>
-              <div className="text-[11px] text-zinc-500">Local MITM ad & tracker blocker</div>
+              <div className="text-sm font-semibold leading-tight">{t("app.name")}</div>
+              <div className="text-[11px] text-zinc-500">{t("app.tagline")}</div>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -158,14 +227,16 @@ export default function App() {
               className={`flex items-center gap-1.5 text-xs ${connected ? "text-accent" : "text-zinc-500"}`}
             >
               <span className={`h-2 w-2 rounded-full ${connected ? "bg-accent pulse-dot" : "bg-zinc-600"}`} />
-              {connected ? "Backend online" : "Connecting…"}
+              {connected ? t("app.online") : t("app.connecting")}
             </span>
             <button
               onClick={toggle}
-              className={`relative h-7 w-14 rounded-full transition-colors ${
+              disabled={enabled === null}
+              className={`relative h-7 w-14 rounded-full transition-colors disabled:opacity-50 ${
                 enabled ? "bg-accent" : "bg-zinc-700"
               }`}
-              aria-label="toggle protection"
+              aria-label={t("nav.toggleProtection")}
+              aria-pressed={enabled === true}
             >
               <span
                 className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${
@@ -175,18 +246,15 @@ export default function App() {
             </button>
           </div>
         </div>
-        <nav className="mx-auto flex max-w-6xl gap-1 px-6">
-          {(
-            [
-              ["dashboard", "Dashboard"],
-              ["rules", "Filter Lists"]
-            ] as [Tab, string][]
-          ).map(([key, label]) => (
+        <nav className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-6">
+          {tabs.map(([key, label]) => (
             <button
               key={key}
               onClick={() => setTab(key)}
-              className={`border-b-2 px-3 py-2 text-sm transition-colors ${
-                tab === key ? "border-accent text-zinc-100" : "border-transparent text-zinc-500 hover:text-zinc-300"
+              className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors ${
+                tab === key
+                  ? "border-accent text-zinc-100"
+                  : "border-transparent text-zinc-500 hover:text-zinc-300"
               }`}
             >
               {label}
@@ -197,10 +265,10 @@ export default function App() {
 
       <main className="mx-auto max-w-6xl px-6 py-6">
         {notice ? (
-          <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-            {notice}
-            <button className="ml-2 underline" onClick={() => setNotice(null)}>
-              dismiss
+          <div className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            <span>{notice}</span>
+            <button className="underline" onClick={() => setNotice(null)}>
+              {t("common.dismiss")}
             </button>
           </div>
         ) : null}
@@ -208,21 +276,33 @@ export default function App() {
         {tab === "dashboard" ? (
           <div className="space-y-6">
             <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-              <StatCard label="Blocked" value={stats.blocked.toLocaleString()} tone="text-accent" />
-              <StatCard label="Allowed" value={stats.allowed.toLocaleString()} />
-              <StatCard label="Block rate" value={`${rate}%`} sub="of all requests" />
-              <StatCard label="Data saved" value={formatBytes(stats.bytes)} sub={`${stats.rules.toLocaleString()} rules`} />
+              <StatCard
+                label={t("dashboard.blocked")}
+                value={stats.blocked.toLocaleString()}
+                tone="text-accent"
+              />
+              <StatCard label={t("dashboard.allowed")} value={stats.allowed.toLocaleString()} />
+              <StatCard
+                label={t("dashboard.blockRate")}
+                value={`${rate}%`}
+                sub={t("dashboard.blockRateSub")}
+              />
+              <StatCard
+                label={t("dashboard.dataSaved")}
+                value={formatBytes(stats.bytes)}
+                sub={t("dashboard.rules", { count: stats.rules.toLocaleString() })}
+              />
             </div>
 
             <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4">
               <div className="mb-2 flex items-center justify-between">
-                <div className="text-sm font-medium text-zinc-300">Request activity (last 60s)</div>
+                <div className="text-sm font-medium text-zinc-300">{t("dashboard.activity")}</div>
                 <div className="flex items-center gap-4 text-xs text-zinc-500">
                   <span className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-accent" /> blocked
+                    <span className="h-2 w-2 rounded-full bg-accent" /> {t("dashboard.legendBlocked")}
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-zinc-600" /> allowed
+                    <span className="h-2 w-2 rounded-full bg-zinc-600" /> {t("dashboard.legendAllowed")}
                   </span>
                 </div>
               </div>
@@ -234,55 +314,91 @@ export default function App() {
                 <RequestLog logs={logs} />
               </div>
               <div className="space-y-4">
-                <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4">
-                  <div className="text-sm font-medium text-zinc-200">System integration</div>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Route all HTTP/HTTPS traffic through AdBlock and run at login.
-                  </p>
-                  <div className="mt-3 space-y-2">
+                {isAndroid ? (
+                  <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4">
+                    <div className="flex items-center justify-between">
+                      <div className="text-sm font-medium text-zinc-200">
+                        {t("dashboard.androidVpn")}
+                      </div>
+                      <span
+                        className={`flex items-center gap-1.5 text-xs ${
+                          vpn?.status === "running" ? "text-accent" : "text-zinc-500"
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            vpn?.status === "running" ? "bg-accent" : "bg-zinc-600"
+                          }`}
+                        />
+                        {vpn?.status === "running"
+                          ? t("dashboard.vpnRunning")
+                          : vpnSupported
+                            ? t("dashboard.vpnStopped")
+                            : t("dashboard.vpnUnavailable")}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-500">{t("dashboard.androidVpnDesc")}</p>
                     <button
-                      onClick={() => api.setSysProxy(true)}
-                      className="w-full rounded-lg bg-accent px-3 py-2 text-sm font-medium text-ink-950 hover:bg-emerald-400"
+                      onClick={handleVpn}
+                      disabled={!vpnSupported}
+                      className="mt-3 w-full rounded-lg bg-accent px-3 py-2 text-sm font-medium text-ink-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      Enable system proxy
-                    </button>
-                    <button
-                      onClick={() => api.setSysProxy(false)}
-                      className="w-full rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-300 hover:bg-white/5"
-                    >
-                      Disable system proxy
-                    </button>
-                    <button
-                      onClick={() => api.setAutoStart(true)}
-                      className="w-full rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-300 hover:bg-white/5"
-                    >
-                      Start at login
+                      {vpn?.status === "running"
+                        ? t("dashboard.vpnStop")
+                        : t("dashboard.vpnStart")}
                     </button>
                   </div>
-                </div>
+                ) : (
+                  <div className="rounded-xl border border-white/5 bg-ink-900/60 p-4">
+                    <div className="text-sm font-medium text-zinc-200">{t("dashboard.system")}</div>
+                    <p className="mt-1 text-xs text-zinc-500">{t("dashboard.systemDesc")}</p>
+                    <div className="mt-3 space-y-2">
+                      <button
+                        onClick={() => runAction(api.setSysProxy(true), "sysproxy_failed")}
+                        className="w-full rounded-lg bg-accent px-3 py-2 text-sm font-medium text-ink-950 hover:bg-emerald-400"
+                      >
+                        {t("dashboard.enableProxy")}
+                      </button>
+                      <button
+                        onClick={() => runAction(api.setSysProxy(false), "sysproxy_failed")}
+                        className="w-full rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-300 hover:bg-white/5"
+                      >
+                        {t("dashboard.disableProxy")}
+                      </button>
+                      <button
+                        onClick={() => runAction(api.setAutoStart(true), "autostart_failed")}
+                        className="w-full rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-300 hover:bg-white/5"
+                      >
+                        {t("dashboard.startLogin")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="rounded-xl border border-red-500/20 bg-red-500/5 p-4">
-                  <div className="text-sm font-medium text-red-300">HTTPS inspection (MITM)</div>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    AdBlock generates a local Root CA. Installing it allows deep HTTPS filtering. Only install on
-                    machines you control.
-                  </p>
+                  <div className="text-sm font-medium text-red-300">{t("dashboard.mitm")}</div>
+                  <p className="mt-1 text-xs text-zinc-400">{t("dashboard.mitmDesc")}</p>
                   <button
-                    onClick={installCA}
+                    onClick={() => setTab("certificate")}
                     className="mt-3 w-full rounded-lg border border-red-500/40 px-3 py-2 text-sm text-red-200 hover:bg-red-500/10"
                   >
-                    Install Root CA certificate
+                    {t("dashboard.installCA")}
                   </button>
                 </div>
               </div>
             </div>
           </div>
-        ) : (
+        ) : tab === "rules" ? (
           <Rules />
+        ) : tab === "certificate" ? (
+          <CertificatePage onNotice={setNotice} />
+        ) : (
+          <SettingsPage version={version} rules={stats.rules} />
         )}
       </main>
 
       <footer className="mx-auto max-w-6xl px-6 py-6 text-center text-xs text-zinc-600">
-        AdBlock · open source · Go + Tauri + React · not affiliated with AdGuard
+        {t("app.footer")}
       </footer>
     </div>
   );

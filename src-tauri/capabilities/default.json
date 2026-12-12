@@ -1,14 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the AdBlock main window.",
+  "description": "Default capability for the AdBlock main window (desktop).",
   "windows": ["main"],
+  "platforms": ["windows", "macOS", "linux"],
   "permissions": [
     "core:default",
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-set-focus",
     "core:window:allow-unminimize",
+    "adblock-vpn:default",
     "shell:allow-kill",
     {
       "identifier": "shell:allow-spawn",

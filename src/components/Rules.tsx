@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api, type FilterList } from "../lib/api";
 
 export default function Rules() {
+  const { t } = useTranslation();
   const [lists, setLists] = useState<FilterList[]>([]);
   const [total, setTotal] = useState(0);
   const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const load = async () => {
     const res = await api.rules();
@@ -22,12 +25,19 @@ export default function Rules() {
 
   const toggle = async (name: string, enabled: boolean) => {
     const res = await api.toggleRule(name, enabled);
-    if (res) setLists(res.lists);
+    if (res) {
+      setLists(res.lists);
+      setError(null);
+    } else {
+      setError(t("errors.list_toggle_failed"));
+    }
   };
 
   const update = async () => {
     setUpdating(true);
-    await api.updateRules();
+    setError(null);
+    const res = await api.updateRules();
+    if (!res) setError(t("rules.updateFailed"));
     // rules reload in background; poll a few times
     for (let i = 0; i < 6; i++) {
       await new Promise((r) => setTimeout(r, 2000));
@@ -42,9 +52,13 @@ export default function Rules() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-zinc-100">Filter lists</h1>
+          <h1 className="text-lg font-semibold text-zinc-100">{t("rules.title")}</h1>
           <p className="text-xs text-zinc-500">
-            {enabledCount} of {lists.length} lists enabled · {total.toLocaleString()} rules loaded
+            {t("rules.subtitle", {
+              enabled: enabledCount,
+              total: lists.length,
+              count: total.toLocaleString(),
+            })}
           </p>
         </div>
         <button
@@ -52,18 +66,24 @@ export default function Rules() {
           disabled={updating}
           className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-ink-950 hover:bg-emerald-400 disabled:opacity-60"
         >
-          {updating ? "Updating…" : "Update now"}
+          {updating ? t("rules.updating") : t("rules.updateNow")}
         </button>
       </div>
+
+      {error ? (
+        <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+          {error}
+        </div>
+      ) : null}
 
       <div className="overflow-hidden rounded-xl border border-white/5 bg-ink-900/60">
         <table className="w-full text-sm">
           <thead className="border-b border-white/5 text-left text-xs uppercase tracking-wider text-zinc-500">
             <tr>
-              <th className="px-4 py-3">List</th>
-              <th className="px-4 py-3">Rules</th>
-              <th className="px-4 py-3">Source</th>
-              <th className="px-4 py-3 text-right">Enabled</th>
+              <th className="px-4 py-3">{t("rules.colList")}</th>
+              <th className="px-4 py-3">{t("rules.colRules")}</th>
+              <th className="px-4 py-3">{t("rules.colSource")}</th>
+              <th className="px-4 py-3 text-right">{t("rules.colEnabled")}</th>
             </tr>
           </thead>
           <tbody>
@@ -80,7 +100,8 @@ export default function Rules() {
                     className={`relative inline-block h-6 w-11 rounded-full transition-colors ${
                       l.enabled ? "bg-accent" : "bg-zinc-700"
                     }`}
-                    aria-label={`toggle ${l.name}`}
+                    aria-label={t("rules.toggle", { name: l.name })}
+                    aria-pressed={l.enabled}
                   >
                     <span
                       className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
@@ -94,7 +115,7 @@ export default function Rules() {
             {lists.length === 0 ? (
               <tr>
                 <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
-                  Loading filter lists…
+                  {t("rules.loading")}
                 </td>
               </tr>
             ) : null}
@@ -102,10 +123,7 @@ export default function Rules() {
         </table>
       </div>
 
-      <p className="text-xs text-zinc-600">
-        Rules are downloaded and cached locally. EasyList, EasyPrivacy and AdGuard filters are community-maintained
-        and covered by their own licenses.
-      </p>
+      <p className="text-xs text-zinc-600">{t("rules.footer")}</p>
     </div>
   );
 }

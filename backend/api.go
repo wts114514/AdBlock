@@ -1,17 +1,23 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // API exposes control and telemetry endpoints for the desktop UI.
 type API struct {
-	proxy   *Proxy
-	dataDir string
-	mux     *http.ServeMux
+	proxy    *Proxy
+	dataDir  string
+	mux      *http.ServeMux
 	updating atomic.Bool
 }
 
@@ -29,6 +35,7 @@ func (a *API) routes() {
 	a.mux.HandleFunc("/api/rules", a.cors(a.handleRules))
 	a.mux.HandleFunc("/api/update", a.cors(a.handleUpdate))
 	a.mux.HandleFunc("/api/cert", a.cors(a.handleCert))
+	a.mux.HandleFunc("/api/ca", a.cors(a.handleCA))
 	a.mux.HandleFunc("/api/install-ca", a.cors(a.handleInstallCA))
 	a.mux.HandleFunc("/api/sysproxy", a.cors(a.handleSysProxy))
 	a.mux.HandleFunc("/api/autostart", a.cors(a.handleAutoStart))
@@ -55,9 +62,11 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 
 func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{
-		"enabled": a.proxy.enable.Load(),
-		"version": "1.0.0",
-		"rules":   a.proxy.engine.TotalRules(),
+		"enabled":  a.proxy.enable.Load(),
+		"version":  "1.0.0",
+		"rules":    a.proxy.engine.TotalRules(),
+		"engine":   "builtin",
+		"platform": runtime.GOOS,
 	})
 }
 
@@ -95,7 +104,11 @@ func (a *API) handleToggle(w http.ResponseWriter, r *http.Request) {
 		addr = "127.0.0.1:8080"
 	}
 	if err := SetSystemProxy(body.Enabled, addr); err != nil {
-		writeJSON(w, map[string]interface{}{"enabled": body.Enabled, "error": err.Error()})
+		writeJSON(w, map[string]interface{}{
+			"enabled": body.Enabled,
+			"code":    "sysproxy_failed",
+			"error":   err.Error(),
+		})
 		return
 	}
 	writeJSON(w, map[string]bool{"enabled": body.Enabled})
@@ -139,14 +152,36 @@ func (a *API) handleCert(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(pem)
 }
 
+// handleCA reports metadata about the generated root certificate so the UI can
+// show its subject, fingerprint and expiry without re-downloading it.
+func (a *API) handleCA(w http.ResponseWriter, r *http.Request) {
+	cert := a.proxy.ca.Cert
+	sum := sha256.Sum256(cert.Raw)
+	fp := make([]string, len(sum))
+	for i, b := range sum {
+		fp[i] = fmt.Sprintf("%02X", b)
+	}
+	writeJSON(w, map[string]interface{}{
+		"subject":   cert.Subject.CommonName,
+		"sha256":    strings.Join(fp, ":"),
+		"not_after": cert.NotAfter.UTC().Format(time.RFC3339),
+		"cert_path": a.proxy.ca.certPath,
+		"platform":  runtime.GOOS,
+	})
+}
+
 func (a *API) handleInstallCA(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	certPath := a.dataDir + "/ca.crt"
+	certPath := filepath.Join(a.dataDir, "ca.crt")
 	if err := InstallCACert(certPath); err != nil {
-		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error()})
+		writeJSON(w, map[string]interface{}{
+			"ok":    false,
+			"code":  "ca_install_failed",
+			"error": err.Error(),
+		})
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})
@@ -167,7 +202,11 @@ func (a *API) handleSysProxy(w http.ResponseWriter, r *http.Request) {
 		addr = "127.0.0.1:8080"
 	}
 	if err := SetSystemProxy(body.Enabled, addr); err != nil {
-		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error()})
+		writeJSON(w, map[string]interface{}{
+			"ok":    false,
+			"code":  "sysproxy_failed",
+			"error": err.Error(),
+		})
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})
@@ -183,7 +222,11 @@ func (a *API) handleAutoStart(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if err := SetAutoStart(body.Enabled); err != nil {
-		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error()})
+		writeJSON(w, map[string]interface{}{
+			"ok":    false,
+			"code":  "autostart_failed",
+			"error": err.Error(),
+		})
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})

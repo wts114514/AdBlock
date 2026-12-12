@@ -1,0 +1,151 @@
+{
+  "app": {
+    "name": "AdBlock",
+    "tagline": "本地 MITM 广告与追踪拦截器",
+    "online": "后端已连接",
+    "connecting": "正在连接…",
+    "footer": "AdBlock · 开源 · Go + Tauri + React · 与 AdGuard 无关联"
+  },
+  "nav": {
+    "dashboard": "仪表盘",
+    "rules": "规则管理",
+    "certificate": "证书",
+    "settings": "设置",
+    "toggleProtection": "切换防护开关"
+  },
+  "common": {
+    "dismiss": "关闭",
+    "loading": "加载中…",
+    "blocked": "已拦截",
+    "notAvailable": "—"
+  },
+  "dashboard": {
+    "blocked": "已拦截",
+    "allowed": "已放行",
+    "blockRate": "拦截率",
+    "blockRateSub": "占全部请求",
+    "dataSaved": "节省流量",
+    "rules": "{{count}} 条规则",
+    "activity": "请求活动（最近 60 秒）",
+    "legendBlocked": "已拦截",
+    "legendAllowed": "已放行",
+    "live": "实时请求",
+    "liveSummary": "显示 {{shown}} 条 · 拦截 {{blocked}} 条",
+    "autoScroll": "自动滚动",
+    "empty": "暂无流量。启用系统代理后开始捕获请求。",
+    "system": "系统集成",
+    "systemDesc": "将所有 HTTP/HTTPS 流量接入 AdBlock，并支持开机启动。",
+    "enableProxy": "启用系统代理",
+    "disableProxy": "关闭系统代理",
+    "startLogin": "开机启动",
+    "mitm": "HTTPS 深度解密（MITM）",
+    "mitmDesc": "AdBlock 会在本地生成根证书。安装后可深度过滤 HTTPS；请仅在你自己控制的设备上安装。",
+    "installCA": "安装根证书",
+    "androidVpn": "Android VPN 模式",
+    "androidVpnDesc": "Android 无法使用系统代理，需要 VpnService 隧道。AdBlock 将 DNS 转发到本地 Go 解析器，并在应用支持 VPN 代理时把 HTTP 流量转发给 Go 代理；HTTPS 深度解密需要系统级信任的证书（Root 或 Magisk）。",
+    "vpnStart": "启动 VPN",
+    "vpnStop": "停止 VPN",
+    "vpnRunning": "VPN 已运行",
+    "vpnStopped": "VPN 未运行",
+    "vpnUnavailable": "VPN 桥接不可用",
+    "vpnPermission": "请在系统弹窗中允许 VPN 权限，然后再次点击“启动 VPN”。"
+  },
+  "rules": {
+    "title": "过滤器列表",
+    "subtitle": "已启用 {{enabled}} / {{total}} 个列表 · 已加载 {{count}} 条规则",
+    "updateNow": "立即更新",
+    "updating": "更新中…",
+    "colList": "列表",
+    "colRules": "规则数",
+    "colSource": "来源",
+    "colEnabled": "启用",
+    "loading": "正在加载过滤器列表…",
+    "toggle": "切换 {{name}}",
+    "footer": "规则会下载并缓存在本地。EasyList、EasyPrivacy 与 AdGuard 过滤器由社区维护，遵循各自的许可协议。",
+    "updateFailed": "过滤器更新失败，请检查后端日志后重试。"
+  },
+  "certificate": {
+    "title": "根证书",
+    "subtitle": "安装 AdBlock 根证书后，本地代理才能解密 HTTPS 流量。",
+    "cardTitle": "AdBlock 本地 MITM CA",
+    "cardDesc": "证书在本机生成。请妥善保管私钥，并且只在你拥有的设备上信任它。",
+    "download": "下载证书",
+    "install": "自动安装",
+    "installing": "正在安装…",
+    "details": "证书详情",
+    "subject": "主体",
+    "fingerprint": "SHA-256 指纹",
+    "expires": "有效期至",
+    "location": "证书路径",
+    "steps": "安装指南",
+    "windows": {
+      "title": "Windows",
+      "steps": [
+        "下载证书后双击打开，选择“安装证书”。",
+        "选择“本地计算机”，并将证书放入“受信任的根证书颁发机构”。",
+        "重启浏览器，使其重新加载系统信任库。"
+      ]
+    },
+    "macos": {
+      "title": "macOS",
+      "steps": [
+        "下载证书并拖入“系统”钥匙串。",
+        "双击证书，在“信任”中将“安全套接字层 (SSL)”设为“始终信任”。",
+        "关闭钥匙串窗口后重启浏览器。"
+      ]
+    },
+    "linux": {
+      "title": "Linux",
+      "steps": [
+        "以 root 身份将证书复制到 /usr/local/share/ca-certificates/adblock-local-ca.crt。",
+        "执行 update-ca-certificates（Debian/Ubuntu）或 update-ca-trust（Fedora/Arch）。",
+        "重启浏览器，使其重新加载系统信任库。"
+      ]
+    },
+    "android": {
+      "title": "Android",
+      "warningTitle": "Android 7.0 及以上请务必注意",
+      "warning": "应用默认不信任用户安装的 CA。若没有 Root 或使用 Magisk 模块把证书移入系统信任区，HTTPS 深度解密无法生效，AdBlock 将降级为通过 DNS 进行域名级拦截。",
+      "steps": [
+        "已 Root：将 ca.crt 制作成 Magisk 模块安装，或按正确的哈希文件名复制到 /system/etc/security/cacerts。",
+        "未 Root：保持 VPN 开启以进行域名级拦截，HTTPS 深度过滤请在桌面端使用。",
+        "部分浏览器仍会信任用户证书，但大多数应用不会。"
+      ]
+    },
+    "securityTitle": "安全提示",
+    "securityBody": "根证书可以为任意域名签发证书。请仅在你完全控制的设备上安装，妥善保管 ca.key，并在不再使用 AdBlock 时从信任库中移除。"
+  },
+  "settings": {
+    "title": "设置",
+    "subtitle": "语言、平台与应用信息。",
+    "language": "语言",
+    "languageDesc": "默认跟随系统语言，也可以手动选择。",
+    "system": "跟随系统（{{language}}）",
+    "english": "English",
+    "chinese": "简体中文",
+    "languageUpdated": "语言已更新。",
+    "application": "应用信息",
+    "platform": "平台",
+    "version": "版本",
+    "rules": "生效规则",
+    "engine": "过滤引擎",
+    "engineBuiltin": "Go 匹配器（内置）",
+    "api": "本地 API",
+    "about": "关于",
+    "aboutDesc": "AdBlock 将 Go 编写的 HTTP/HTTPS MITM 代理与 Tauri 2 + React 界面结合，在网络层拦截广告与追踪器，并可注入元素隐藏样式。",
+    "source": "源代码"
+  },
+  "errors": {
+    "ca_install_failed": "证书自动安装失败：{{error}}",
+    "sysproxy_failed": "系统代理设置失败：{{error}}",
+    "autostart_failed": "开机启动设置失败：{{error}}",
+    "vpn_unavailable": "当前构建中 Android VPN 桥接不可用。",
+    "vpn_permission_required": "启动隧道前需要授予 Android VPN 权限。",
+    "list_toggle_failed": "过滤器列表更新失败。"
+  },
+  "notices": {
+    "caInstalled": "根证书已安装。请重启浏览器以启用 HTTPS 过滤。",
+    "caInstallFailed": "根证书安装失败：{{error}}",
+    "caDownloaded": "已开始下载证书，请按照对应平台的安装指南操作。"
+  }
+}

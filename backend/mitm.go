@@ -221,12 +221,16 @@ func (s *Signer) GetCertificate(host string) (*tls.Certificate, error) {
 
 // Proxy is the MITM-capable HTTP forward proxy.
 type Proxy struct {
-	ca        *CA
-	signer    *Signer
-	engine    *Engine
-	stats     *Stats
-	logs      *LogBuffer
-	enable    *atomic.Bool
+	ca     *CA
+	signer *Signer
+	engine *Engine
+	stats  *Stats
+	logs   *LogBuffer
+	enable *atomic.Bool
+	// mitm is false on platforms where the generated CA cannot be trusted by
+	// applications (Android). CONNECT requests are then tunneled raw and only
+	// host-level rules apply.
+	mitm      bool
 	transport *http.Transport
 }
 
@@ -269,14 +273,16 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	host := r.URL.Hostname()
 	hostForCert := host
 
-	// Without MITM enabled, just tunnel raw bytes (still can block by host).
-	if !p.enable.Load() || !p.engine.ShouldMITM(host) {
-		if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-			return
-		}
-		if p.engine.MatchHost(host) {
+	// Without MITM enabled, just tunnel raw bytes. Host rules still apply
+	// while protection is on; disabling the proxy bypasses everything.
+	if !p.enable.Load() || !p.mitm || !p.engine.ShouldMITM(host) {
+		if p.enable.Load() && p.engine.MatchHost(host) {
 			p.stats.AddBlocked()
 			p.logs.Append(LogEntry{Method: "CONNECT", Host: host, Path: "", Scheme: "https", Status: 0, Blocked: true})
+			_, _ = clientConn.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+			return
+		}
+		if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 			return
 		}
 		upstream, err := net.DialTimeout("tcp", r.URL.Host, 15*time.Second)
