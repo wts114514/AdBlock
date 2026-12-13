@@ -161,7 +161,10 @@ jobs:
   # ------------------------------------------------------------------
   build-macos:
     name: Build (macOS ${{ matrix.triple }})
-    runs-on: macos-14
+    runs-on: macos-latest
+    # macOS runners are not provisioned for every account. If they are
+    # unavailable the DMG is skipped, but Windows/Linux/Android still ship.
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -244,17 +247,28 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK
+      - name: Set up Android SDK and NDK
         shell: bash
         run: |
           set -e
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;27.0.12077973" "platforms;android-34" "build-tools;34.0.0"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMGR="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 2 -type f -name sdkmanager | head -1)"
+          fi
+          echo "Using sdkmanager: $SDKMGR"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" --install "ndk;27.0.12077973" "platforms;android-34" \
+            "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+          NDK="$ANDROID_HOME/ndk/27.0.12077973"
+          if [ ! -d "$NDK" ]; then
+            NDK="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+          fi
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+          ls -la "$NDK"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -317,8 +331,11 @@ jobs:
       always() &&
       needs.build-windows.result == 'success' &&
       needs.build-linux.result == 'success' &&
-      needs.build-macos.result == 'success' &&
-      needs.build-android.result == 'success'
+      needs.build-android.result == 'success' &&
+      (needs.build-macos.result == 'success' ||
+       needs.build-macos.result == 'failure' ||
+       needs.build-macos.result == 'cancelled' ||
+       needs.build-macos.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
