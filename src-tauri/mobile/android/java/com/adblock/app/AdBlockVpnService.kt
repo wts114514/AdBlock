@@ -90,7 +90,7 @@ class AdBlockVpnService : VpnService() {
     private fun runVpn() {
         try {
             startBackend()
-            val builder = VpnService.Builder()
+            val builder = Builder()
                 .setSession("AdBlock")
                 .addAddress(TUN_ADDRESS, 24)
                 .addDnsServer(DNS_VIRTUAL_ADDRESS)
