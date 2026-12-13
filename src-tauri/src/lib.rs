@@ -1,7 +1,10 @@
 use std::sync::Mutex;
 
 use tauri::Manager;
-use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_shell::process::CommandChild;
+#[cfg(desktop)]
+use tauri_plugin_shell::process::CommandEvent;
+#[cfg(desktop)]
 use tauri_plugin_shell::ShellExt;
 
 /// Holds the running backend sidecar child process so it can be killed on exit.
@@ -54,6 +57,7 @@ mod desktop {
     }
 }
 
+#[cfg(desktop)]
 fn spawn_sidecar(app: &tauri::AppHandle) -> tauri::Result<()> {
     let data_dir = app.path().app_config_dir().ok();
     let mut cmd = app
@@ -93,9 +97,16 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .manage(Sidecar(Mutex::new(None)))
         .setup(|app| {
+            // Desktop spawns the Go sidecar through the shell plugin. On
+            // Android the Kotlin AdBlockVpnService starts it from
+            // nativeLibraryDir instead (mobile builds cannot resolve sidecars).
             #[cfg(desktop)]
-            desktop::setup(app.handle())?;
-            spawn_sidecar(app.handle())?;
+            {
+                desktop::setup(app.handle())?;
+                spawn_sidecar(app.handle())?;
+            }
+            #[cfg(mobile)]
+            let _ = app;
             Ok(())
         })
         .build(tauri::generate_context!())

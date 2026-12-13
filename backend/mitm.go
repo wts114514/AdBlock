@@ -227,6 +227,7 @@ type Proxy struct {
 	stats     *Stats
 	logs      *LogBuffer
 	enable    *atomic.Bool
+	mitm      bool
 	transport *http.Transport
 }
 
@@ -270,7 +271,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	hostForCert := host
 
 	// Without MITM enabled, just tunnel raw bytes (still can block by host).
-	if !p.enable.Load() || !p.engine.ShouldMITM(host) {
+	if !p.mitm || !p.enable.Load() || !p.engine.ShouldMITM(host) {
 		if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 			return
 		}

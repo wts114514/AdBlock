@@ -19,6 +19,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
 
 jobs:
   # ------------------------------------------------------------------
@@ -49,6 +50,8 @@ jobs:
           git -c protocol.version=2 fetch --depth 1 origin "${GH_SHA}" || true
           git checkout --force "${GH_SHA}"
           git log -1 --oneline
+          # Keep artifact names in sync with the release tag (v1.0.9 -> 1.0.9).
+          python3 scripts/set_version.py "${RELEASE_TAG}"
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -299,6 +302,19 @@ jobs:
       - name: Init Tauri Android project
         run: npx tauri android init --ci
 
+      - name: Prepare Android project
+        run: python3 scripts/prepare_android.py src-tauri/gen/android
+
+      - name: Package backend into jniLibs
+        shell: bash
+        run: |
+          set -e
+          DEST=src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$DEST"
+          cp src-tauri/binaries/adblock-backend-aarch64-linux-android "$DEST/libadblock_backend.so"
+          chmod +x "$DEST/libadblock_backend.so"
+          ls -la "$DEST"
+
       - name: Configure Android signing
         shell: bash
         run: |
@@ -356,7 +372,7 @@ jobs:
       - name: Build Android APK
         run: npx tauri android build --apk --target aarch64
 
-      - name: Verify signed APK
+      - name: Verify APK contents
         shell: bash
         run: |
           set -e
@@ -370,6 +386,13 @@ jobs:
             echo "::error::APK is still unsigned"
             exit 1
           fi
+          APK="$(echo "$APKS" | head -1)"
+          unzip -l "$APK" | tee /tmp/apk-contents.txt
+          if ! grep -q "lib/arm64-v8a/libadblock_backend.so" /tmp/apk-contents.txt; then
+            echo "::error::libadblock_backend.so is missing from $APK"
+            exit 1
+          fi
+          echo "APK contains lib/arm64-v8a/libadblock_backend.so"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v5

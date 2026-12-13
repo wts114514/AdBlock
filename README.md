@@ -209,28 +209,80 @@ pointing at the app config directory; on exit the sidecar is killed.
 
 ## CI / CD — automated releases
 
-Pushing to `main` (or running the workflow manually) triggers
-`.github/workflows/release.yml`, which:
+Push a `v*` tag (or run the workflow manually with a version input) to run
+`.github/workflows/release.yml`:
 
-1. Cross-compiles the Go sidecar for Windows x64, macOS arm64 and macOS x86_64,
-   placing each binary at `src-tauri/binaries/adblock-backend-<triple>`.
-2. Generates the icon set, builds the React frontend, and runs `tauri build`
-   (cross-targeting macOS x86_64 from the arm64 runner).
-3. Uploads `.msi` / `.exe` (NSIS) / `.dmg` artifacts.
-4. Creates a GitHub Release (auto-generated tag `v1.0.0.<run>`) via
-   `softprops/action-gh-release@v2` and attaches every bundle.
+1. The tag is synced into `src-tauri/tauri.conf.json`, `package.json` and
+   `package-lock.json`, so bundles are named `AdBlock_<version>_...`
+   (e.g. `AdBlock_1.0.9_x64-setup.exe`).
+2. Four platforms build in parallel:
+   - Windows x64 → NSIS `.exe` + WiX `.msi`
+   - Linux x64 → `.deb` + `.AppImage`
+   - macOS arm64 / x86_64 → `.dmg`
+   - Android arm64 → signed `.apk` with the Go backend packaged as
+     `lib/arm64-v8a/libadblock_backend.so`
+3. The Android job verifies that the APK is signed and that
+   `libadblock_backend.so` is present, failing the build otherwise.
+4. `softprops/action-gh-release@v2` publishes a GitHub Release named after the
+   tag and attaches every installer.
 
 `permissions: contents: write` is required for the release step and is granted
 to the default `GITHUB_TOKEN`.
 
-> **macOS builds are opt-in.** GitHub does not provision macOS runners for every
-> account by default, and an unavailable runner configuration fails at
-> *Set up job* (`'macos-14-arm64-us-default' is not supported`). To keep the
-> Windows release green, the `build-macos` job is skipped unless you add a
-> repository variable. Go to **Settings → Secrets and variables → Actions →
-> Variables** and create `ENABLE_MACOS` with the value `true`. Once macOS
-> runners are enabled for the account, the workflow will also build and attach
-> the `.dmg` (arm64 + x86_64).
+---
+
+## Android 真机测试
+
+Android 端由 Kotlin 侧负责拉起后端并建立 VPN：
+
+- `AdBlockVpnService` 从 `applicationInfo.nativeLibraryDir/libadblock_backend.so`
+  启动 Go 后端（`-mitm=false -proxy 127.0.0.1:8080 -dns 127.0.0.1:5353`）。
+- 建立只承载 DNS 的 TUN（虚拟 DNS 服务器 `10.0.0.2`），把 UDP/53 转发到
+  `127.0.0.1:5353`。
+- Android 10+ 上尝试写入全局 HTTP 代理 `127.0.0.1:8080`。
+
+1. 安装（arm64 真机）：
+
+   ```bash
+   adb install -r app-universal-release.apk
+   ```
+
+2. 首次启动会弹出系统 VPN 授权，选择“允许”。授权后服务会启动后端并建立 TUN。
+
+3. 确认后端与 VPN 已启动：
+
+   ```bash
+   adb shell ps -A | grep -i adblock
+   adb logcat -s AdBlockVpn
+   ```
+
+   日志中应出现 `starting backend: ...libadblock_backend.so ...` 和
+   `DNS forwarder ready (10.0.0.2:53 -> 127.0.0.1:5353)`。
+
+4. 设置系统代理（二选一）：
+
+   ```bash
+   # 方式一：授权应用写入安全设置，应用启动时自动设置代理
+   adb shell pm grant com.adblock.app android.permission.WRITE_SECURE_SETTINGS
+
+   # 方式二：手工设置，测试结束用 :0 清除
+   adb shell settings put global http_proxy 127.0.0.1:8080
+   adb shell settings put global http_proxy :0
+   ```
+
+   > Android 10+ 的代理是按网络保存的，部分应用只读取当前 Wi-Fi 网络的代理。
+   > 若全局代理不生效，请在 Wi-Fi 高级设置里手动填写代理 `127.0.0.1:8080`。
+
+5. 校验 APK 内确实带有后端：
+
+   ```bash
+   unzip -l app-universal-release.apk | grep libadblock_backend.so
+   ```
+
+> 说明：Android 10+ 限制执行应用私有目录内的二进制，因此后端必须随
+> `jniLibs` 打包、在安装时解压到只读的 `nativeLibraryDir`；Gradle 的
+> `jniLibs.useLegacyPackaging = true` 负责这一点。非 HTTP 且不遵循系统
+> 代理的流量不会经过代理（当前 Android 端只做 DNS 过滤 + HTTP 代理）。
 
 ---
 
