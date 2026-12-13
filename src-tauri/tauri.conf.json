@@ -35,7 +35,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi", "dmg"],
+    "targets": ["nsis", "msi", "dmg", "deb", "appimage"],
     "category": "Utility",
     "shortDescription": "Local MITM ad and tracker blocker",
     "longDescription": "AdBlock is an open-source desktop ad blocker. It runs a local HTTP/HTTPS proxy with TLS interception (MITM), parses EasyList/AdGuard filter rules, blocks trackers at the network layer, and injects element-hiding CSS. Built with Go, Tauri and React.",
