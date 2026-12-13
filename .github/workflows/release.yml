@@ -303,20 +303,73 @@ jobs:
         shell: bash
         run: |
           set -e
+          cd src-tauri/gen/android
           PASS="$(openssl rand -hex 16)"
-          KS="$PWD/src-tauri/gen/android/app/release.keystore"
+          KS="$PWD/app/release.keystore"
           keytool -genkeypair -v -keystore "$KS" -alias adblock \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass "$PASS" -keypass "$PASS" \
             -dname "CN=AdBlock, OU=Dev, O=AdBlock, L=NA, ST=NA, C=US"
-          cat > src-tauri/gen/android/keystore.properties <<EOF
+          cat > keystore.properties <<EOF
           password=$PASS
           keyAlias=adblock
           storeFile=$KS
           EOF
+          # `tauri android init` does not wire keystore.properties into Gradle,
+          # so the release build would otherwise produce an unsigned APK.
+          python3 - <<'PY'
+          p = "app/build.gradle.kts"
+          source = open(p).read()
+          if "signingConfigs" not in source:
+              signing = '''    signingConfigs {
+                  create("release") {
+                      val keystorePropertiesFile = rootProject.file("keystore.properties")
+                      val keystoreProperties = Properties()
+                      if (keystorePropertiesFile.exists()) {
+                          keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+                      }
+                      keyAlias = keystoreProperties["keyAlias"] as String
+                      keyPassword = keystoreProperties["password"] as String
+                      storeFile = file(keystoreProperties["storeFile"] as String)
+                      storePassword = keystoreProperties["password"] as String
+                  }
+              }
+
+          '''
+              if "    buildTypes {" not in source:
+                  raise SystemExit("buildTypes block not found in " + p)
+              source = "import java.io.FileInputStream\n" + source
+              source = source.replace("    buildTypes {", signing + "    buildTypes {", 1)
+              marker = '        getByName("release") {'
+              if marker not in source:
+                  raise SystemExit("release buildType not found in " + p)
+              source = source.replace(
+                  marker,
+                  marker + '\n            signingConfig = signingConfigs.getByName("release")',
+                  1,
+              )
+              open(p, "w").write(source)
+          print("signing config applied")
+          PY
+          grep -n "signingConfig" app/build.gradle.kts
 
       - name: Build Android APK
         run: npx tauri android build --apk --target aarch64
+
+      - name: Verify signed APK
+        shell: bash
+        run: |
+          set -e
+          APKS="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk')"
+          echo "$APKS"
+          if [ -z "$APKS" ]; then
+            echo "::error::no APK produced"
+            exit 1
+          fi
+          if echo "$APKS" | grep -q -- "-unsigned"; then
+            echo "::error::APK is still unsigned"
+            exit 1
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v5
