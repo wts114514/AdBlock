@@ -370,7 +370,18 @@ jobs:
           grep -n "signingConfig" app/build.gradle.kts
 
       - name: Build Android APK
-        run: npx tauri android build --apk --target aarch64
+        shell: bash
+        run: |
+          set -e
+          for attempt in 1 2 3 4; do
+            if npx tauri android build --apk --target aarch64; then
+              exit 0
+            fi
+            echo "::warning::Android build attempt ${attempt} failed (transient registry error?); retrying in 60s"
+            sleep 60
+          done
+          echo "::error::Android build failed after 4 attempts"
+          exit 1
 
       - name: Verify APK contents
         shell: bash
