@@ -397,6 +397,38 @@ jobs:
           PY
           grep -n "signingConfig" app/build.gradle.kts
 
+      - name: Configure Gradle mirrors
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/init.gradle" <<'EOF'
+          settingsEvaluated { settings ->
+              def repos = settings.pluginManagement.repositories
+              repos.clear()
+              repos.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              repos.maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              repos.google()
+              repos.gradlePluginPortal()
+          }
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                      maven { url 'https://maven.aliyun.com/repository/public' }
+                      google()
+                      mavenCentral()
+                  }
+              }
+              repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  maven { url 'https://maven.aliyun.com/repository/public' }
+                  google()
+                  mavenCentral()
+              }
+          }
+          EOF
+          cat "$HOME/.gradle/init.gradle"
+
       - name: Build Android APK
         shell: bash
         run: |
