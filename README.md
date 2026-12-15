@@ -272,6 +272,7 @@ Android 端由 Kotlin 侧负责拉起后端并建立 VPN：
 
    ```bash
    # 方式一：授权应用写入安全设置，应用启动时自动设置代理
+   # （APK 已声明 WRITE_SECURE_SETTINGS，这条 grant 即可生效）
    adb shell pm grant com.adblock.app android.permission.WRITE_SECURE_SETTINGS
 
    # 方式二：手工设置，测试结束用 :0 清除
@@ -306,9 +307,10 @@ adb logcat -d -s AdBlockVpn:*
 ```
 
 断言内容：`starting backend`、`DNS forwarder ready`、后端进程存在、
-`/api/rules` 规则数 > 0、HTTP 与 HTTPS CONNECT 经代理可用、
-以及对被拦截域名的 DNS 查询使 `/api/stats` 的 `blocked` 增长并在
-`/api/logs` 留下 `[dns]` 记录。失败时日志与截图在
+`/api/rules` 规则数 > 0、HTTP 与 HTTPS CONNECT 经代理可用、全局代理已写入
+`127.0.0.1:8080`、对被拦截域名的 DNS 查询使 `/api/stats` 的 `blocked` 增长并在
+`/api/logs` 留下 `[dns]` 记录，另外保存仪表盘（含拦截记录）与 Chrome 打开
+`https://example.com` 的截图。失败时日志与截图在
 `android-smoke-evidence` artifact 中。
 
 ---

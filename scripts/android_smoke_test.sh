@@ -144,14 +144,55 @@ PY
 
 echo "== system proxy"
 adb shell settings get global http_proxy | tee "$OUT/http_proxy.txt"
+grep -q "127.0.0.1:8080" "$OUT/http_proxy.txt" || fail "global HTTP proxy was not applied"
 
 echo "== screenshots"
-adb shell am force-stop "$PKG" || true
+# Do not force-stop the app here: that also kills the Go sidecar and resets
+# its in-memory counters, so the dashboard would render 0 blocked requests.
 adb shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1 || true
-sleep 10
+# Generate one more blocked request so the dashboard shows a live record.
+printf 'GET http://doubleclick.net/ HTTP/1.1\r\nHost: doubleclick.net\r\nConnection: close\r\n\r\n' \
+  | nc -w 5 127.0.0.1 "$PROXY_PORT" > /dev/null 2>&1 || true
+sleep 8
 adb exec-out screencap -p > "$OUT/dashboard.png" || true
+
+tap_text() {
+  local label="$1"
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+  adb shell cat /sdcard/ui.xml > "$OUT/ui.xml" 2>/dev/null || return 1
+  local xy
+  xy=$(python3 - "$OUT/ui.xml" "$label" <<'PY'
+import re
+import sys
+
+xml = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+label = sys.argv[2]
+for m in re.finditer(
+    r'text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml
+):
+    if m.group(1).strip() == label:
+        x = (int(m.group(2)) + int(m.group(4))) // 2
+        y = (int(m.group(3)) + int(m.group(5))) // 2
+        print(f"{x} {y}")
+        break
+PY
+)
+  [ -n "$xy" ] || return 1
+  # shellcheck disable=SC2086
+  adb shell input tap $xy
+}
+
+echo "== browser (Chrome) through the VPN"
 adb shell am start -a android.intent.action.VIEW -d "https://example.com" >/dev/null 2>&1 || true
 sleep 10
+# First-run screens of Chrome block the page; dismiss them when present.
+tap_text "Use without an account" || true
+sleep 6
+tap_text "No thanks" || true
+sleep 4
+adb shell am start -a android.intent.action.VIEW -d "https://example.com" >/dev/null 2>&1 || true
+sleep 12
 adb exec-out screencap -p > "$OUT/browser.png" || true
+adb shell dumpsys window | grep -i "mCurrentFocus" | tee "$OUT/focus.txt" || true
 
 echo "== SMOKE PASS"

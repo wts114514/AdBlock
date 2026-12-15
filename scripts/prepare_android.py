@@ -37,6 +37,7 @@ SERVICE_BLOCK = """
 PERMISSIONS = """
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 """
 
 ACTIVITY_RESULT = """
