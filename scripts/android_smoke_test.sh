@@ -118,9 +118,13 @@ done
 BLOCKED_BEFORE=$(stats blocked)
 
 echo "== DNS block through the VPN ($BLOCKED_DOMAIN)"
-adb shell ping -c 1 -W 3 "$BLOCKED_DOMAIN" > "$OUT/ping.txt" 2>&1 || true
+DNS_TEST_HOST="adtest-$(date +%s).$BLOCKED_DOMAIN"
+echo "querying $DNS_TEST_HOST"
+adb shell ping -c 1 -W 3 "$DNS_TEST_HOST" > "$OUT/ping.txt" 2>&1 || true
 cat "$OUT/ping.txt"
 sleep 5
+adb logcat -d -s "AdBlockVpn:*" > "$OUT/logcat-dns.txt" || true
+tail -20 "$OUT/logcat-dns.txt"
 BLOCKED_AFTER=$(stats blocked)
 echo "blocked before=$BLOCKED_BEFORE after=$BLOCKED_AFTER"
 [ "$BLOCKED_AFTER" -gt "$BLOCKED_BEFORE" ] || fail "DNS query for $BLOCKED_DOMAIN was not recorded as blocked"

@@ -42,7 +42,7 @@ func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *En
 	}
 	qtype := binary.BigEndian.Uint16(msg[qStart+1 : qStart+3])
 	host := strings.TrimSuffix(name, ".")
-	blocked := qtype == 1 && host != "" && engine.MatchHost(host)
+	blocked := host != "" && engine.MatchHost(host)
 	log.Printf("dns query %s qtype=%d blocked=%v", host, qtype, blocked)
 	if blocked {
 		if stats != nil {
@@ -56,7 +56,7 @@ func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *En
 				Rule:    "dns",
 			})
 		}
-		resp := buildDNSBlockResponse(msg, qEnd)
+		resp := buildDNSBlockResponse(msg, qEnd, qtype)
 		_, _ = conn.WriteTo(resp, client)
 		return
 	}
@@ -124,27 +124,44 @@ func dnsName(msg []byte, offset int) (string, int) {
 	return strings.Join(labels, "."), lastPos
 }
 
-func buildDNSBlockResponse(query []byte, qEnd int) []byte {
+func buildDNSBlockResponse(query []byte, qEnd int, qtype uint16) []byte {
 	if qEnd > len(query) {
 		qEnd = len(query)
 	}
 	question := query[12:qEnd]
-	resp := make([]byte, 0, 12+len(question)+16)
+	resp := make([]byte, 0, 12+len(question)+28)
 	// header
-	resp = append(resp, query[0:2]...)              // ID
+	resp = append(resp, query[0:2]...)                 // ID
 	resp = binary.BigEndian.AppendUint16(resp, 0x8180) // flags
-	resp = binary.BigEndian.AppendUint16(resp, 1)   // QDCOUNT
-	resp = binary.BigEndian.AppendUint16(resp, 1)   // ANCOUNT
-	resp = binary.BigEndian.AppendUint16(resp, 0)   // NSCOUNT
-	resp = binary.BigEndian.AppendUint16(resp, 0)   // ARCOUNT
-	// question
-	resp = append(resp, question...)
-	// answer: name pointer to offset 12, type A, class IN, ttl 60, rdlength 4, 0.0.0.0
-	resp = binary.BigEndian.AppendUint16(resp, 0xc00c)
-	resp = binary.BigEndian.AppendUint16(resp, 1)
-	resp = binary.BigEndian.AppendUint16(resp, 1)
-	resp = binary.BigEndian.AppendUint32(resp, 60)
-	resp = binary.BigEndian.AppendUint16(resp, 4)
-	resp = append(resp, 0, 0, 0, 0)
+	resp = binary.BigEndian.AppendUint16(resp, 1)      // QDCOUNT
+	switch qtype {
+	case 1: // A -> 0.0.0.0
+		resp = binary.BigEndian.AppendUint16(resp, 1) // ANCOUNT
+		resp = binary.BigEndian.AppendUint16(resp, 0) // NSCOUNT
+		resp = binary.BigEndian.AppendUint16(resp, 0) // ARCOUNT
+		resp = append(resp, question...)
+		resp = binary.BigEndian.AppendUint16(resp, 0xc00c)
+		resp = binary.BigEndian.AppendUint16(resp, 1)
+		resp = binary.BigEndian.AppendUint16(resp, 1)
+		resp = binary.BigEndian.AppendUint32(resp, 60)
+		resp = binary.BigEndian.AppendUint16(resp, 4)
+		resp = append(resp, 0, 0, 0, 0)
+	case 28: // AAAA -> ::
+		resp = binary.BigEndian.AppendUint16(resp, 1) // ANCOUNT
+		resp = binary.BigEndian.AppendUint16(resp, 0) // NSCOUNT
+		resp = binary.BigEndian.AppendUint16(resp, 0) // ARCOUNT
+		resp = append(resp, question...)
+		resp = binary.BigEndian.AppendUint16(resp, 0xc00c)
+		resp = binary.BigEndian.AppendUint16(resp, 28)
+		resp = binary.BigEndian.AppendUint16(resp, 1)
+		resp = binary.BigEndian.AppendUint32(resp, 60)
+		resp = binary.BigEndian.AppendUint16(resp, 16)
+		resp = append(resp, make([]byte, 16)...)
+	default: // HTTPS/SVCB, PTR, ... -> empty NOERROR (NODATA)
+		resp = binary.BigEndian.AppendUint16(resp, 0) // ANCOUNT
+		resp = binary.BigEndian.AppendUint16(resp, 0) // NSCOUNT
+		resp = binary.BigEndian.AppendUint16(resp, 0) // ARCOUNT
+		resp = append(resp, question...)
+	}
 	return resp
 }
