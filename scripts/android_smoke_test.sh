@@ -89,6 +89,9 @@ printf 'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: clo
   | nc -w 15 127.0.0.1 "$PROXY_PORT" > "$OUT/proxy-http.txt" 2>/dev/null || true
 head -3 "$OUT/proxy-http.txt"
 grep -q "HTTP/1\.[01] " "$OUT/proxy-http.txt" || fail "HTTP proxy did not answer"
+if grep -q " 204" "$OUT/proxy-http.txt"; then
+  fail "example.com was blocked unexpectedly (false positive)"
+fi
 
 echo "== HTTPS CONNECT through the proxy (browser path)"
 printf 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n' \
@@ -103,7 +106,7 @@ for domain in doubleclick.net googleadservices.com adservice.google.com; do
     | nc -w 15 127.0.0.1 "$PROXY_PORT" 2>/dev/null | head -1 || true)
   echo "$domain -> $first"
   case "$first" in
-    *" 403"*) BLOCKED_DOMAIN="$domain"; break ;;
+    *" 403"*|*" 204"*) BLOCKED_DOMAIN="$domain"; break ;;
   esac
 done
 [ -n "$BLOCKED_DOMAIN" ] || fail "no test domain was blocked by the filter rules"

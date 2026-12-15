@@ -384,7 +384,13 @@ func (rs *ruleSet) parse(content, ruleTag string) int {
 			continue
 		}
 		if strings.HasPrefix(line, "||") {
-			body := stripOptions(line[2:])
+			body := line[2:]
+			if i := strings.IndexByte(body, '$'); i >= 0 {
+				// Options restrict the rule (e.g. $domain=... or $third-party);
+				// the engine cannot honour them, and ignoring them would turn a
+				// site-specific rule into a global block, so drop those rules.
+				continue
+			}
 			body = strings.TrimSuffix(body, "^")
 			domain := body
 			path := ""
@@ -403,7 +409,12 @@ func (rs *ruleSet) parse(content, ruleTag string) int {
 			continue
 		}
 		if strings.HasPrefix(line, "@@") {
-			if re, err := abpToRegex(line[2:]); err == nil {
+			body := line[2:]
+			if strings.Contains(body, "$") {
+				// Options (e.g. $domain=...) cannot be honoured here.
+				continue
+			}
+			if re, err := abpToRegex(body); err == nil {
 				rs.exceptions = append(rs.exceptions, regexRule{re: re, text: line})
 				count++
 			}
@@ -412,6 +423,12 @@ func (rs *ruleSet) parse(content, ruleTag string) int {
 		if idx := strings.Index(line, "##"); idx >= 0 {
 			rs.addCosmetic(line[:idx], line[idx+2:])
 			count++
+			continue
+		}
+		// Generic filters with options (e.g. /ads/*$script,domain=example.com)
+		// must be skipped: treating the option suffix as part of the pattern
+		// matches unrelated URLs (that was blocking example.com and every .com/).
+		if strings.Contains(line, "$") {
 			continue
 		}
 		// generic pattern
