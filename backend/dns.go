@@ -34,13 +34,14 @@ func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *En
 		return
 	}
 	name, qStart := dnsName(msg, 12)
-	// qStart points at the end of the QNAME (the 0 terminator), question ends at qStart+1+4
-	qEnd := qStart + 5
+	// dnsName returns the offset right after the QNAME terminator, so the
+	// question ends 4 bytes later (QTYPE + QCLASS).
+	qEnd := qStart + 4
 	if qEnd > len(msg) {
 		forwardDNS(conn, client, msg, upstream)
 		return
 	}
-	qtype := binary.BigEndian.Uint16(msg[qStart+1 : qStart+3])
+	qtype := binary.BigEndian.Uint16(msg[qStart : qStart+2])
 	host := strings.TrimSuffix(name, ".")
 	blocked := host != "" && engine.MatchHost(host)
 	log.Printf("dns query %s qtype=%d blocked=%v", host, qtype, blocked)
