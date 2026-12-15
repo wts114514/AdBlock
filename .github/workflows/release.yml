@@ -165,9 +165,6 @@ jobs:
   build-macos:
     name: Build (macOS ${{ matrix.triple }})
     runs-on: macos-latest
-    # macOS runners are not provisioned for every account. If they are
-    # unavailable the DMG is skipped, but Windows/Linux/Android still ship.
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -534,10 +531,7 @@ jobs:
       needs.build-linux.result == 'success' &&
       needs.build-android.result == 'success' &&
       needs.smoke-android.result == 'success' &&
-      (needs.build-macos.result == 'success' ||
-       needs.build-macos.result == 'failure' ||
-       needs.build-macos.result == 'cancelled' ||
-       needs.build-macos.result == 'skipped')
+      needs.build-macos.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
