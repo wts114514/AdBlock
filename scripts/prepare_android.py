@@ -166,6 +166,62 @@ def patch_gradle(path: Path) -> None:
     print(f"patched {path}")
 
 
+MIRRORS_GROOVY = (
+    "maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }",
+    "maven { url 'https://maven.aliyun.com/repository/public' }",
+    "maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }",
+)
+MIRRORS_KTS = (
+    'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }',
+    'maven { url = uri("https://maven.aliyun.com/repository/public") }',
+    'maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }',
+)
+GRADLE_FILES = ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
+MIRROR_MARKER = "storage-download.googleapis.com"
+
+
+def inject_repository_mirrors(path: Path) -> None:
+    """Put Maven Central mirrors first in every Gradle repositories block.
+
+    GitHub-hosted runners are frequently rate limited (HTTP 429) by
+    repo.maven.apache.org, and a 429 aborts resolution instead of falling
+    through to the next repository. Listing a mirror first keeps both the
+    root build and the nested `buildSrc` build (which ignores init scripts)
+    away from the rate-limited host.
+    """
+    source = path.read_text()
+    mirrors = MIRRORS_GROOVY if path.suffix == ".gradle" else MIRRORS_KTS
+    lines = source.splitlines()
+    out: list[str] = []
+    injected = 0
+    for line in lines:
+        out.append(line)
+        match = re.match(r"^(\s*)repositories\s*\{\s*$", line)
+        if match is None:
+            continue
+        out.extend(f"{match.group(1)}    {m}" for m in mirrors)
+        injected += 1
+    if injected == 0:
+        return
+    updated = "\n".join(out) + "\n"
+    path.write_text(updated)
+    print(f"injected Maven mirrors into {injected} repositories block(s) of {path}")
+
+
+def patch_gradle_repositories(gen: Path) -> None:
+    for directory in (gen, gen / "buildSrc"):
+        if not directory.is_dir():
+            continue
+        for name in GRADLE_FILES:
+            candidate = directory / name
+            if not candidate.is_file():
+                continue
+            if MIRROR_MARKER in candidate.read_text():
+                print(f"maven mirrors already configured in {candidate}")
+                continue
+            inject_repository_mirrors(candidate)
+
+
 def main() -> None:
     gen = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "src-tauri" / "gen" / "android"
     if not gen.is_dir():
@@ -176,6 +232,7 @@ def main() -> None:
     patch_main_activity(main_activity)
     patch_manifest(gen / "app" / "src" / "main" / "AndroidManifest.xml")
     patch_gradle(gen / "app" / "build.gradle.kts")
+    patch_gradle_repositories(gen)
     print("android project prepared")
 
 

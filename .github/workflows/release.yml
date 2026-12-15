@@ -402,32 +402,35 @@ jobs:
         run: |
           mkdir -p "$HOME/.gradle"
           cat > "$HOME/.gradle/init.gradle" <<'EOF'
-          settingsEvaluated { settings ->
-              def repos = settings.pluginManagement.repositories
-              repos.clear()
-              repos.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+          def mirrors = { repos ->
               repos.maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-              repos.google()
-              repos.gradlePluginPortal()
+              repos.maven { url 'https://maven.aliyun.com/repository/public' }
+              repos.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
           }
-          allprojects {
-              buildscript {
-                  repositories {
-                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-                      maven { url 'https://maven.aliyun.com/repository/public' }
-                      google()
-                      mavenCentral()
-                  }
-              }
-              repositories {
+
+          // beforeSettings also runs for the nested `buildSrc` build, whose
+          // own settings script otherwise resolves plugin markers straight
+          // from repo.maven.apache.org.
+          beforeSettings { settings ->
+              mirrors(settings.pluginManagement.repositories)
+              mirrors(settings.dependencyResolutionManagement.repositories)
+          }
+
+          settingsEvaluated { settings ->
+              mirrors(settings.pluginManagement.repositories)
+              mirrors(settings.dependencyResolutionManagement.repositories)
+          }
+
+          allprojects { project ->
+              project.buildscript.repositories {
                   maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
                   maven { url 'https://maven.aliyun.com/repository/public' }
-                  google()
-                  mavenCentral()
+                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
               }
           }
           EOF
           cat "$HOME/.gradle/init.gradle"
+          grep -rn "storage-download.googleapis.com" src-tauri/gen/android | head -20
 
       - name: Build Android APK
         shell: bash
