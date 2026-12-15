@@ -344,6 +344,23 @@ func stripOptions(s string) string {
 	return s
 }
 
+// splitFilter separates an ABP pattern from its $options while keeping the
+// '$' inside regex filters (e.g. /foo$/ ) intact.
+func splitFilter(line string) (string, string) {
+	if strings.HasPrefix(line, "/") {
+		if closeIdx := strings.LastIndex(line, "/"); closeIdx > 0 {
+			after := line[closeIdx+1:]
+			if after == "" || strings.HasPrefix(after, "$") {
+				return line[:closeIdx+1], strings.TrimPrefix(after, "$")
+			}
+		}
+	}
+	if i := strings.IndexByte(line, '$'); i >= 0 {
+		return line[:i], line[i+1:]
+	}
+	return line, ""
+}
+
 func (rs *ruleSet) addCosmetic(domains, selector string) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
@@ -384,13 +401,13 @@ func (rs *ruleSet) parse(content, ruleTag string) int {
 			continue
 		}
 		if strings.HasPrefix(line, "||") {
-			body := line[2:]
-			if i := strings.IndexByte(body, '$'); i >= 0 {
-				// Options restrict the rule (e.g. $domain=... or $third-party);
-				// the engine cannot honour them, and ignoring them would turn a
-				// site-specific rule into a global block, so drop those rules.
+			pattern, options := splitFilter(line)
+			if strings.Contains(options, "domain=") {
+				// Site-scoped rule; ignoring the scope would block the domain
+				// globally, so drop it.
 				continue
 			}
+			body := pattern[2:]
 			body = strings.TrimSuffix(body, "^")
 			domain := body
 			path := ""
@@ -409,12 +426,15 @@ func (rs *ruleSet) parse(content, ruleTag string) int {
 			continue
 		}
 		if strings.HasPrefix(line, "@@") {
-			body := line[2:]
-			if strings.Contains(body, "$") {
-				// Options (e.g. $domain=...) cannot be honoured here.
+			pattern, options := splitFilter(line[2:])
+			if strings.Contains(options, "domain=") {
 				continue
 			}
-			if re, err := abpToRegex(body); err == nil {
+			switch strings.TrimSpace(pattern) {
+			case "", "*", ".", "/":
+				continue
+			}
+			if re, err := abpToRegex(pattern); err == nil {
 				rs.exceptions = append(rs.exceptions, regexRule{re: re, text: line})
 				count++
 			}
@@ -425,14 +445,21 @@ func (rs *ruleSet) parse(content, ruleTag string) int {
 			count++
 			continue
 		}
-		// Generic filters with options (e.g. /ads/*$script,domain=example.com)
-		// must be skipped: treating the option suffix as part of the pattern
-		// matches unrelated URLs (that was blocking example.com and every .com/).
-		if strings.Contains(line, "$") {
+		// Generic filters with a $domain= scope must be skipped: dropping the
+		// option suffix would make them match unrelated URLs (that was blocking
+		// every '.com/' URL, including example.com).
+		pattern, options := splitFilter(line)
+		if strings.Contains(options, "domain=") {
+			continue
+		}
+		// Rules like `*$ping,third-party` match everything once the option
+		// (which we cannot evaluate) is removed.
+		switch strings.TrimSpace(pattern) {
+		case "", "*", ".", "/":
 			continue
 		}
 		// generic pattern
-		if re, err := abpToRegex(line); err == nil {
+		if re, err := abpToRegex(pattern); err == nil {
 			rs.regex = append(rs.regex, regexRule{re: re, text: line})
 			count++
 		}
