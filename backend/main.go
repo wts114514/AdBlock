@@ -108,7 +108,7 @@ func main() {
 	if *dnsAddr != "" {
 		go func() {
 			log.Printf("dns server listening on %s", *dnsAddr)
-			if err := startDNSServer(*dnsAddr, engine); err != nil {
+			if err := startDNSServer(*dnsAddr, engine, stats, logs); err != nil {
 				log.Printf("dns server: %v", err)
 			}
 		}()

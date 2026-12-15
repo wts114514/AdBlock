@@ -219,12 +219,18 @@ Push a `v*` tag (or run the workflow manually with a version input) to run
    - Windows x64 → NSIS `.exe` + WiX `.msi`
    - Linux x64 → `.deb` + `.AppImage`
    - macOS arm64 / x86_64 → `.dmg`
-   - Android arm64 → signed `.apk` with the Go backend packaged as
-     `lib/arm64-v8a/libadblock_backend.so`
+   - Android arm64 + x86_64 → signed `.apk` with the Go backend packaged as
+     `lib/<abi>/libadblock_backend.so`
 3. The Android job verifies that the APK is signed and that
-   `libadblock_backend.so` is present, failing the build otherwise.
-4. `softprops/action-gh-release@v2` publishes a GitHub Release named after the
-   tag and attaches every installer.
+   `libadblock_backend.so` exists for both ABIs, failing the build otherwise.
+4. A `smoke-android` job boots an x86_64 emulator (KVM), installs the APK,
+   grants VPN consent, and runs
+   [android_smoke_test.sh](scripts/android_smoke_test.sh): it asserts the Go
+   backend started, DNS/HTTP are reachable, HTTPS CONNECT through the proxy
+   works and a blocked domain is recorded in the dashboard stats/logs.
+   Logs and screenshots are uploaded as the `android-smoke-evidence` artifact.
+5. `softprops/action-gh-release@v2` publishes a GitHub Release named after the
+   tag and attaches every installer (only when the smoke test passed).
 
 `permissions: contents: write` is required for the release step and is granted
 to the default `GITHUB_TOKEN`.
@@ -237,9 +243,12 @@ Android 端由 Kotlin 侧负责拉起后端并建立 VPN：
 
 - `AdBlockVpnService` 从 `applicationInfo.nativeLibraryDir/libadblock_backend.so`
   启动 Go 后端（`-mitm=false -proxy 127.0.0.1:8080 -dns 127.0.0.1:5353`）。
-- 建立只承载 DNS 的 TUN（虚拟 DNS 服务器 `10.0.0.2`），把 UDP/53 转发到
-  `127.0.0.1:5353`。
+- 建立默认网络 TUN（`0.0.0.0/0`，虚拟 DNS 服务器 `10.0.0.2`），把 UDP/53
+  转发到 `127.0.0.1:5353`；本应用自身通过 `addDisallowedApplication` 排除在
+  VPN 之外，保证后端出站解析与代理连接可用。
 - Android 10+ 上尝试写入全局 HTTP 代理 `127.0.0.1:8080`。
+- 遵循系统代理的应用（浏览器/WebView）经 `127.0.0.1:8080` 上网；不遵循代理
+  的 TCP 流量目前会被 TUN 丢弃。
 
 1. 安装（arm64 真机）：
 
@@ -283,6 +292,24 @@ Android 端由 Kotlin 侧负责拉起后端并建立 VPN：
 > `jniLibs` 打包、在安装时解压到只读的 `nativeLibraryDir`；Gradle 的
 > `jniLibs.useLegacyPackaging = true` 负责这一点。非 HTTP 且不遵循系统
 > 代理的流量不会经过代理（当前 Android 端只做 DNS 过滤 + HTTP 代理）。
+
+### 模拟器自动化冒烟测试
+
+CI 的 `Smoke Test (Android emulator)` job 会在 `ubuntu-latest`（KVM）上启动
+`android-34 google_apis x86_64` 模拟器并执行：
+
+```bash
+adb install -r app-universal-release.apk
+adb shell appops set com.adblock.app ACTIVATE_VPN allow
+adb shell am start -n com.adblock.app/.MainActivity
+adb logcat -d -s AdBlockVpn:*
+```
+
+断言内容：`starting backend`、`DNS forwarder ready`、后端进程存在、
+`/api/rules` 规则数 > 0、HTTP 与 HTTPS CONNECT 经代理可用、
+以及对被拦截域名的 DNS 查询使 `/api/stats` 的 `blocked` 增长并在
+`/api/logs` 留下 `[dns]` 记录。失败时日志与截图在
+`android-smoke-evidence` artifact 中。
 
 ---
 

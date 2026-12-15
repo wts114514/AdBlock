@@ -280,7 +280,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, x86_64-linux-android
 
       - name: Install frontend dependencies
         run: npm ci
@@ -290,7 +290,8 @@ jobs:
           python3 scripts/gen_icon.py src-tauri/icon.png
           npx tauri icon src-tauri/icon.png
 
-      - name: Build Go sidecar (Android arm64)
+      - name: Build Go sidecars (Android)
+        shell: bash
         working-directory: backend
         run: |
           set -e
@@ -298,6 +299,19 @@ jobs:
           GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
             go build -trimpath -ldflags="-s -w" \
               -o ../src-tauri/binaries/adblock-backend-aarch64-linux-android .
+          # android/amd64 requires external linking, so use the NDK clang.
+          if [ -z "${NDK_HOME:-}" ]; then
+            echo "::error::NDK_HOME is not set"
+            exit 1
+          fi
+          NDK_CC="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
+          if [ ! -x "$NDK_CC" ]; then
+            NDK_CC="$(find "$NDK_HOME/toolchains/llvm/prebuilt" -name 'x86_64-linux-android*-clang' | sort -V | tail -1)"
+          fi
+          echo "using CC=$NDK_CC"
+          CC="$NDK_CC" CGO_ENABLED=1 GOOS=android GOARCH=amd64 \
+            go build -trimpath -ldflags="-s -w" \
+              -o ../src-tauri/binaries/adblock-backend-x86_64-linux-android .
 
       - name: Init Tauri Android project
         run: npx tauri android init --ci
@@ -309,11 +323,17 @@ jobs:
         shell: bash
         run: |
           set -e
-          DEST=src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
-          mkdir -p "$DEST"
-          cp src-tauri/binaries/adblock-backend-aarch64-linux-android "$DEST/libadblock_backend.so"
-          chmod +x "$DEST/libadblock_backend.so"
-          ls -la "$DEST"
+          for abi in arm64-v8a x86_64; do
+            case "$abi" in
+              arm64-v8a) src=src-tauri/binaries/adblock-backend-aarch64-linux-android ;;
+              x86_64) src=src-tauri/binaries/adblock-backend-x86_64-linux-android ;;
+            esac
+            DEST="src-tauri/gen/android/app/src/main/jniLibs/$abi"
+            mkdir -p "$DEST"
+            cp "$src" "$DEST/libadblock_backend.so"
+            chmod +x "$DEST/libadblock_backend.so"
+          done
+          find src-tauri/gen/android/app/src/main/jniLibs -type f -exec ls -la {} \;
 
       - name: Configure Android signing
         shell: bash
@@ -374,7 +394,7 @@ jobs:
         run: |
           set -e
           for attempt in 1 2 3 4; do
-            if npx tauri android build --apk --target aarch64; then
+            if npx tauri android build --apk --target aarch64 --target x86_64; then
               exit 0
             fi
             echo "::warning::Android build attempt ${attempt} failed (transient registry error?); retrying in 60s"
@@ -399,11 +419,13 @@ jobs:
           fi
           APK="$(echo "$APKS" | head -1)"
           unzip -l "$APK" | tee /tmp/apk-contents.txt
-          if ! grep -q "lib/arm64-v8a/libadblock_backend.so" /tmp/apk-contents.txt; then
-            echo "::error::libadblock_backend.so is missing from $APK"
-            exit 1
-          fi
-          echo "APK contains lib/arm64-v8a/libadblock_backend.so"
+          for abi in arm64-v8a x86_64; do
+            if ! grep -q "lib/$abi/libadblock_backend.so" /tmp/apk-contents.txt; then
+              echo "::error::lib/$abi/libadblock_backend.so is missing from $APK"
+              exit 1
+            fi
+          done
+          echo "APK contains libadblock_backend.so for arm64-v8a and x86_64"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v5
@@ -413,16 +435,65 @@ jobs:
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
 
   # ------------------------------------------------------------------
+  # Boot an x86_64 emulator and smoke-test the real APK: VPN consent,
+  # Go backend, DNS forwarding, HTTP proxy and dashboard records.
+  # ------------------------------------------------------------------
+  smoke-android:
+    name: Smoke Test (Android emulator)
+    needs: build-android
+    runs-on: ubuntu-latest
+    steps:
+      - *clone-step
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: adblock-android
+          path: apk
+
+      - name: Install netcat
+        run: sudo apt-get update && sudo apt-get install -y netcat-openbsd
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: |
+            APK="$(find apk -name '*.apk' | head -1)"
+            echo "APK: $APK"
+            bash scripts/android_smoke_test.sh "$APK"
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-smoke-evidence
+          path: /tmp/android-smoke
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
   # Publish a GitHub Release once every platform produced its installers.
   # ------------------------------------------------------------------
   release:
     name: Publish Release
-    needs: [build-windows, build-linux, build-macos, build-android]
+    needs: [build-windows, build-linux, build-macos, build-android, smoke-android]
     if: |
       always() &&
       needs.build-windows.result == 'success' &&
       needs.build-linux.result == 'success' &&
       needs.build-android.result == 'success' &&
+      needs.smoke-android.result == 'success' &&
       (needs.build-macos.result == 'success' ||
        needs.build-macos.result == 'failure' ||
        needs.build-macos.result == 'cancelled' ||

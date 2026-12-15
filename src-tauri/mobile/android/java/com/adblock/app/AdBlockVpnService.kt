@@ -94,7 +94,11 @@ class AdBlockVpnService : VpnService() {
                 .setSession("AdBlock")
                 .addAddress(TUN_ADDRESS, 24)
                 .addDnsServer(DNS_VIRTUAL_ADDRESS)
-                .addRoute(DNS_VIRTUAL_ADDRESS, 32)
+                // The VPN must be the default network for its DNS server to be
+                // used by apps. Our own app is excluded so the Go backend's
+                // outbound sockets (upstream DNS + proxy CONNECT) bypass the TUN.
+                .addRoute("0.0.0.0", 0)
+                .addDisallowedApplication(packageName)
                 .setMtu(1500)
                 .setBlocking(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

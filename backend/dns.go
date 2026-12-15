@@ -9,7 +9,7 @@ import (
 
 // startDNSServer runs a minimal UDP DNS forwarder that returns 0.0.0.0 for
 // blocked domains and forwards everything else to an upstream resolver.
-func startDNSServer(addr string, engine *Engine) error {
+func startDNSServer(addr string, engine *Engine, stats *Stats, logs *LogBuffer) error {
 	conn, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		return err
@@ -24,11 +24,11 @@ func startDNSServer(addr string, engine *Engine) error {
 		}
 		msg := make([]byte, n)
 		copy(msg, buf[:n])
-		go handleDNSQuery(conn, client, msg, engine, upstream)
+		go handleDNSQuery(conn, client, msg, engine, stats, logs, upstream)
 	}
 }
 
-func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *Engine, upstream string) {
+func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *Engine, stats *Stats, logs *LogBuffer, upstream string) {
 	if len(msg) < 12 {
 		return
 	}
@@ -40,7 +40,19 @@ func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *En
 		return
 	}
 	qtype := binary.BigEndian.Uint16(msg[qStart+1 : qStart+3])
-	if qtype == 1 && name != "" && engine.MatchHost(strings.TrimSuffix(name, ".")) {
+	host := strings.TrimSuffix(name, ".")
+	if qtype == 1 && host != "" && engine.MatchHost(host) {
+		if stats != nil {
+			stats.AddBlocked()
+		}
+		if logs != nil {
+			logs.Append(LogEntry{
+				Scheme:  "dns",
+				Host:    host,
+				Blocked: true,
+				Rule:    "dns",
+			})
+		}
 		resp := buildDNSBlockResponse(msg, qEnd)
 		_, _ = conn.WriteTo(resp, client)
 		return
