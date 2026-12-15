@@ -163,16 +163,11 @@ jobs:
   # macOS: Universal DMG images (Apple Silicon + Intel)
   # ------------------------------------------------------------------
   build-macos:
-    name: Build (macOS ${{ matrix.triple }})
+    name: Build (macOS)
+    # Both DMGs are produced on one Apple Silicon runner. Intel runners are
+    # scarce and their queue often expires ("job was not acquired by a Runner
+    # of type hosted"), which used to leave the release without DMG assets.
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - triple: aarch64-apple-darwin
-            goarch: arm64
-          - triple: x86_64-apple-darwin
-            goarch: amd64
     steps:
       - *clone-step
 
@@ -191,7 +186,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.triple }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Install frontend dependencies
         run: npm ci
@@ -201,24 +196,30 @@ jobs:
           python3 scripts/gen_icon.py src-tauri/icon.png
           npx tauri icon src-tauri/icon.png
 
-      - name: Build Go sidecar
+      - name: Build Go sidecars
         working-directory: backend
         run: |
           set -e
           mkdir -p ../src-tauri/binaries
-          GOOS=darwin GOARCH=${{ matrix.goarch }} CGO_ENABLED=0 \
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 \
             go build -trimpath -ldflags="-s -w" \
-              -o "../src-tauri/binaries/adblock-backend-${{ matrix.triple }}" .
+              -o ../src-tauri/binaries/adblock-backend-aarch64-apple-darwin .
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath -ldflags="-s -w" \
+              -o ../src-tauri/binaries/adblock-backend-x86_64-apple-darwin .
 
-      - name: Build Tauri bundle
-        run: npx tauri build --target ${{ matrix.triple }} --bundles dmg
+      - name: Build Tauri bundles
+        run: |
+          set -e
+          npx tauri build --target aarch64-apple-darwin --bundles dmg
+          npx tauri build --target x86_64-apple-darwin --bundles dmg
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v5
         with:
-          name: adblock-macos-${{ matrix.triple }}
+          name: adblock-macos
           if-no-files-found: error
-          path: src-tauri/target/${{ matrix.triple }}/release/bundle/dmg/*.dmg
+          path: src-tauri/target/*/release/bundle/dmg/*.dmg
 
   # ------------------------------------------------------------------
   # Android: universal-ish APK for arm64 devices.
