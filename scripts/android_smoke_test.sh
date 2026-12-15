@@ -43,7 +43,7 @@ adb shell am start -n "$PKG/.MainActivity"
 sleep 25
 
 echo "== collecting AdBlockVpn logcat"
-adb logcat -d -s AdBlockVpn:* > "$OUT/logcat.txt" || true
+adb logcat -d -s "AdBlockVpn:*" > "$OUT/logcat.txt" || true
 sed -n '1,120p' "$OUT/logcat.txt"
 grep -q "starting backend" "$OUT/logcat.txt" || fail "Go backend did not start"
 grep -q "DNS forwarder ready" "$OUT/logcat.txt" || fail "DNS forwarder did not start"
