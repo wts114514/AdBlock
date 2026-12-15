@@ -296,20 +296,28 @@ jobs:
         run: |
           set -e
           mkdir -p ../src-tauri/binaries
-          GOOS=android GOARCH=arm64 CGO_ENABLED=0 \
-            go build -trimpath -ldflags="-s -w" \
-              -o ../src-tauri/binaries/adblock-backend-aarch64-linux-android .
-          # android/amd64 requires external linking, so use the NDK clang.
           if [ -z "${NDK_HOME:-}" ]; then
             echo "::error::NDK_HOME is not set"
             exit 1
           fi
-          NDK_CC="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
-          if [ ! -x "$NDK_CC" ]; then
-            NDK_CC="$(find "$NDK_HOME/toolchains/llvm/prebuilt" -name 'x86_64-linux-android*-clang' | sort -V | tail -1)"
+          # Go's pure-Go DNS resolver does not work on Android (no resolv.conf),
+          # and android/amd64 requires external linking, so build both ABIs
+          # with the NDK clang (CGO enabled).
+          PREBUILT="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          ARM_CC="$PREBUILT/aarch64-linux-android24-clang"
+          X86_CC="$PREBUILT/x86_64-linux-android24-clang"
+          if [ ! -x "$ARM_CC" ]; then
+            ARM_CC="$(find "$NDK_HOME/toolchains/llvm/prebuilt" -name 'aarch64-linux-android*-clang' | sort -V | tail -1)"
           fi
-          echo "using CC=$NDK_CC"
-          CC="$NDK_CC" CGO_ENABLED=1 GOOS=android GOARCH=amd64 \
+          if [ ! -x "$X86_CC" ]; then
+            X86_CC="$(find "$NDK_HOME/toolchains/llvm/prebuilt" -name 'x86_64-linux-android*-clang' | sort -V | tail -1)"
+          fi
+          echo "arm64 CC=$ARM_CC"
+          echo "amd64 CC=$X86_CC"
+          CC="$ARM_CC" CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
+            go build -trimpath -ldflags="-s -w" \
+              -o ../src-tauri/binaries/adblock-backend-aarch64-linux-android .
+          CC="$X86_CC" CGO_ENABLED=1 GOOS=android GOARCH=amd64 \
             go build -trimpath -ldflags="-s -w" \
               -o ../src-tauri/binaries/adblock-backend-x86_64-linux-android .
 
