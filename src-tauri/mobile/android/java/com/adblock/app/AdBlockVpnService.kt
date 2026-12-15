@@ -24,7 +24,8 @@ import java.net.InetAddress
  * Responsibilities:
  *  - spawn the Go backend living in `nativeLibraryDir/libadblock_backend.so`
  *  - establish a TUN device whose only DNS server is a virtual address
- *  - forward UDP/53 packets read from the TUN to 127.0.0.1:5353 (Go DNS)
+ *  - forward UDP/53 packets read from the TUN to 127.0.0.1:15353 (Go DNS;
+ *    5353 is taken by Android's mDNS daemon)
  *  - point the system HTTP proxy at 127.0.0.1:8080 on Android 10+
  */
 class AdBlockVpnService : VpnService() {
@@ -34,7 +35,7 @@ class AdBlockVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1
         private const val BACKEND_NAME = "libadblock_backend.so"
         private const val DNS_UPSTREAM_HOST = "127.0.0.1"
-        private const val DNS_UPSTREAM_PORT = 5353
+        private const val DNS_UPSTREAM_PORT = 15353
         private const val PROXY_HOST = "127.0.0.1"
         private const val PROXY_PORT = 8080
         private const val TUN_ADDRESS = "10.0.0.1"

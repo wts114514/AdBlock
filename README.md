@@ -242,9 +242,9 @@ to the default `GITHUB_TOKEN`.
 Android 端由 Kotlin 侧负责拉起后端并建立 VPN：
 
 - `AdBlockVpnService` 从 `applicationInfo.nativeLibraryDir/libadblock_backend.so`
-  启动 Go 后端（`-mitm=false -proxy 127.0.0.1:8080 -dns 127.0.0.1:5353`）。
+  启动 Go 后端（`-mitm=false -proxy 127.0.0.1:8080 -dns 127.0.0.1:15353`）。
 - 建立默认网络 TUN（`0.0.0.0/0`，虚拟 DNS 服务器 `10.0.0.2`），把 UDP/53
-  转发到 `127.0.0.1:5353`；本应用自身通过 `addDisallowedApplication` 排除在
+  转发到 `127.0.0.1:15353`（Android 的 mDNS 守护进程占用 5353，故本地端口改为 15353）；本应用自身通过 `addDisallowedApplication` 排除在
   VPN 之外，保证后端出站解析与代理连接可用。
 - Android 10+ 上尝试写入全局 HTTP 代理 `127.0.0.1:8080`。
 - 遵循系统代理的应用（浏览器/WebView）经 `127.0.0.1:8080` 上网；不遵循代理
@@ -266,7 +266,7 @@ Android 端由 Kotlin 侧负责拉起后端并建立 VPN：
    ```
 
    日志中应出现 `starting backend: ...libadblock_backend.so ...` 和
-   `DNS forwarder ready (10.0.0.2:53 -> 127.0.0.1:5353)`。
+   `DNS forwarder ready (10.0.0.2:53 -> 127.0.0.1:15353)`。
 
 4. 设置系统代理（二选一）：
 

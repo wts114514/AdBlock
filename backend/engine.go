@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -483,6 +484,7 @@ func (e *Engine) Update() error {
 	for _, l := range lists {
 		content, err := e.fetch(l.URL)
 		if err != nil {
+			log.Printf("fetch %s failed: %v", l.Name, err)
 			// fall back to cached copy
 			if data, rerr := os.ReadFile(listFile(e.dir, l.Name)); rerr == nil {
 				content = string(data)

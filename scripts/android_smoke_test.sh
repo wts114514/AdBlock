@@ -41,6 +41,12 @@ adb shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || \
   echo "warning: WRITE_SECURE_SETTINGS not granted (global proxy is optional)"
 adb shell input keyevent 82 >/dev/null 2>&1 || true
 
+echo "== emulator network baseline"
+adb shell ping -c 2 -W 3 8.8.8.8 > "$OUT/ping-ip.txt" 2>&1 || true
+cat "$OUT/ping-ip.txt"
+adb shell ping -c 2 -W 3 example.com > "$OUT/ping-host.txt" 2>&1 || true
+cat "$OUT/ping-host.txt"
+
 adb logcat -c || true
 adb shell am force-stop "$PKG" || true
 adb shell am start -n "$PKG/.MainActivity"
