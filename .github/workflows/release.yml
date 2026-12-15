@@ -477,11 +477,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
-          script: |
-            APK="$(find "${{ github.workspace }}/apk" -name '*.apk' | head -1)"
-            echo "APK: $APK"
-            test -n "$APK"
-            bash "${{ github.workspace }}/scripts/android_smoke_test.sh" "$APK"
+          script: bash "${{ github.workspace }}/scripts/android_smoke_test.sh" "$(find "${{ github.workspace }}/apk" -name '*.apk' | head -1)"
 
       - name: Upload smoke evidence
         if: always()

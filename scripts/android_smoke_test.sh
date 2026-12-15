@@ -31,6 +31,10 @@ stats() {
 echo "== installing $APK"
 adb install -r "$APK"
 
+# Keep DNS deterministic: opportunistic DoT would try TCP/853 through the TUN,
+# which only forwards UDP/53.
+adb shell settings put global private_dns_mode off || true
+
 echo "== granting VPN consent appop"
 adb shell appops set "$PKG" ACTIVATE_VPN allow
 adb shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS || \
