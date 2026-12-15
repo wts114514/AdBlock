@@ -62,6 +62,11 @@ echo "== backend process"
 adb shell ps -A | tee "$OUT/ps.txt"
 grep -qi "adblock" "$OUT/ps.txt" || fail "backend process not found in ps"
 
+echo "== vpn diagnostics"
+adb shell ip route | tee "$OUT/ip-route.txt" || true
+adb shell dumpsys connectivity | grep -iE "VPN|Dns" | head -30 | tee "$OUT/connectivity.txt" || true
+adb shell getprop | grep -i "net.dns" | tee "$OUT/dns-props.txt" || true
+
 echo "== waiting for local API"
 adb forward tcp:18081 tcp:8081
 adb forward tcp:18080 tcp:8080

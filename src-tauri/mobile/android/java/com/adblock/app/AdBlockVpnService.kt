@@ -174,6 +174,8 @@ class AdBlockVpnService : VpnService() {
         val socket = DatagramSocket()
         socket.soTimeout = 4000
         val buffer = ByteArray(32768)
+        var packets = 0
+        var queries = 0
         Log.i(TAG, "DNS forwarder ready ($DNS_VIRTUAL_ADDRESS:53 -> $DNS_UPSTREAM_HOST:$DNS_UPSTREAM_PORT)")
         while (running) {
             val length = try {
@@ -186,6 +188,18 @@ class AdBlockVpnService : VpnService() {
                 continue
             }
             val packet = buffer.copyOf(length)
+            packets += 1
+            if (packets <= 10) {
+                val proto = packet[9].toInt()
+                var dstPort = -1
+                if (proto == 17) {
+                    val ihl = (packet[0].toInt() and 0x0F) * 4
+                    if (packet.size >= ihl + 4) {
+                        dstPort = u16(packet, ihl + 2)
+                    }
+                }
+                Log.i(TAG, "tun packet #$packets proto=$proto dstPort=$dstPort")
+            }
             if ((packet[0].toInt() ushr 4) != 4 || packet[9].toInt() != 17) {
                 continue
             }
@@ -195,6 +209,10 @@ class AdBlockVpnService : VpnService() {
             }
             if (u16(packet, headerLength + 2) != 53) {
                 continue
+            }
+            queries += 1
+            if (queries <= 5) {
+                Log.i(TAG, "dns packet #$queries received from tun")
             }
             val sourceAddress = packet.copyOfRange(12, 16)
             val destinationAddress = packet.copyOfRange(16, 20)

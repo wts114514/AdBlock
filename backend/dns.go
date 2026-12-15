@@ -41,7 +41,9 @@ func handleDNSQuery(conn net.PacketConn, client net.Addr, msg []byte, engine *En
 	}
 	qtype := binary.BigEndian.Uint16(msg[qStart+1 : qStart+3])
 	host := strings.TrimSuffix(name, ".")
-	if qtype == 1 && host != "" && engine.MatchHost(host) {
+	blocked := qtype == 1 && host != "" && engine.MatchHost(host)
+	log.Printf("dns query %s qtype=%d blocked=%v", host, qtype, blocked)
+	if blocked {
 		if stats != nil {
 			stats.AddBlocked()
 		}
