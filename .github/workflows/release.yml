@@ -93,7 +93,9 @@ jobs:
           set -e
           mkdir -p src-tauri/resources
           curl -fsSL -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
-          unzip -o -j wintun.zip "wintun/bin/amd64/wintun.dll" -d src-tauri/resources
+          # Git Bash has no `unzip`; Expand-Archive is always available.
+          powershell -NoProfile -Command "Expand-Archive -Force -Path wintun.zip -DestinationPath wintun-extract"
+          cp wintun-extract/wintun/bin/amd64/wintun.dll src-tauri/resources/wintun.dll
           ls -l src-tauri/resources/wintun.dll
 
       - name: Build Tauri bundle
