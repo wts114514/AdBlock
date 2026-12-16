@@ -81,13 +81,27 @@ cat "$OUT/status.json"
 
 echo "== waiting for filter rules to load"
 TOTAL=0
-for _ in $(seq 1 100); do
+for _ in $(seq 1 150); do
   TOTAL=$(curl -s "$API/api/rules" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("total",0))' 2>/dev/null || echo 0)
   [ "$TOTAL" -gt 0 ] && break
   sleep 3
 done
 echo "rules=$TOTAL"
 [ "$TOTAL" -gt 0 ] || fail "filter rules never loaded (engine update failed)"
+
+echo "== subscription dedup stats"
+curl -s "$API/api/subscriptions" > "$OUT/subscriptions.json"
+python3 - "$OUT/subscriptions.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+subs = data.get("subscriptions", [])
+dedup = data.get("dedup", {})
+print(f"subscriptions={len(subs)} raw={dedup.get('raw')} unique={dedup.get('unique')} dup={dedup.get('duplicates')}")
+assert len(subs) >= 16, f"expected >=16 subscriptions, got {len(subs)}"
+assert dedup.get("unique", 0) > 0, "no rules merged"
+assert dedup.get("raw", 0) >= dedup.get("unique", 0), "dedup stats inconsistent"
+assert dedup.get("duplicates", 0) > 0, "expected duplicate rules across the bundled lists"
+PY
 
 echo "== HTTP through the proxy (allowed host)"
 printf 'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n' \

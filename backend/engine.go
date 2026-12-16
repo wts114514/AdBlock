@@ -4,34 +4,14 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log"
+	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
-
-// FilterList describes a subscribed blocklist.
-type FilterList struct {
-	Name    string `json:"name"`
-	URL     string `json:"url"`
-	Enabled bool   `json:"enabled"`
-	Count   int    `json:"count"`
-}
-
-// defaultLists are subscribed automatically on first run.
-var defaultLists = []FilterList{
-	{Name: "EasyList", URL: "https://easylist.to/easylist/easylist.txt", Enabled: true},
-	{Name: "EasyPrivacy", URL: "https://easylist.to/easylist/easyprivacy.txt", Enabled: true},
-	{Name: "AdGuard Base", URL: "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt", Enabled: true},
-	{Name: "AdGuard DNS Filter", URL: "https://filters.adtidy.org/extension/ublock/filters/15.txt", Enabled: true},
-	{Name: "Peter Lowe's Adservers", URL: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext", Enabled: true},
-	{Name: "AdAway (hosts)", URL: "https://adaway.org/hosts.txt", Enabled: true},
-}
 
 type trieNode struct {
 	children map[byte]*trieNode
@@ -67,15 +47,17 @@ type Engine struct {
 	dir    string
 	mu     sync.RWMutex
 	rs     *ruleSet
-	lists  []FilterList
+	subs   []Subscription
+	dedup  DedupStats
+	custom []CosmeticRule
 	client *http.Client
 }
 
 func NewEngine(dir string) *Engine {
 	return &Engine{
-		dir:   dir,
-		rs:    newRuleSet(),
-		lists: append([]FilterList{}, defaultLists...),
+		dir:  dir,
+		rs:   newRuleSet(),
+		subs: loadSubscriptions(dir),
 		client: &http.Client{
 			Timeout: 45 * time.Second,
 			Transport: &http.Transport{Proxy: nil},
@@ -233,45 +215,22 @@ func (e *Engine) CSSFor(host string) string {
 }
 
 // Lists returns a snapshot of subscribed filter lists.
-func (e *Engine) Lists() []FilterList {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	out := make([]FilterList, len(e.lists))
-	copy(out, e.lists)
-	return out
+func (e *Engine) Lists() []Subscription {
+	return e.Subscriptions()
 }
 
 // Summary returns a short human-readable summary of loaded rules.
 func (e *Engine) Summary() string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	total := 0
-	for _, l := range e.lists {
-		total += l.Count
-	}
-	return fmt.Sprintf("%d lists, %d rules", len(e.lists), total)
+	return fmt.Sprintf("%d lists, %d rules (%d duplicates removed)", len(e.subs), e.dedup.Unique, e.dedup.Duplicates)
 }
 
-// SetListEnabled toggles a list by name.
-func (e *Engine) SetListEnabled(name string, enabled bool) {
-	e.mu.Lock()
-	for i := range e.lists {
-		if e.lists[i].Name == name {
-			e.lists[i].Enabled = enabled
-		}
-	}
-	e.mu.Unlock()
-}
-
-// TotalRules returns total rule count.
+// TotalRules returns the number of unique rules currently loaded.
 func (e *Engine) TotalRules() int {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	t := 0
-	for _, l := range e.lists {
-		t += l.Count
-	}
-	return t
+	return e.dedup.Unique
 }
 
 // ---------- parsing ----------
@@ -381,90 +340,113 @@ func (rs *ruleSet) addCosmetic(domains, selector string) {
 	}
 }
 
+// parseLine parses a single (already normalized) filter line and reports
+// whether it contributed a rule.
+func (rs *ruleSet) parseLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "[") || strings.HasPrefix(line, "#") {
+		return false
+	}
+	// hosts format
+	if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "127.0.0.1 ") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && !strings.HasPrefix(fields[1], "#") && !isLocalHostName(fields[1]) {
+			rs.insertDomain(fields[1], "", line)
+			return true
+		}
+		return false
+	}
+	if strings.HasPrefix(line, "||") {
+		pattern, options := splitFilter(line)
+		if strings.Contains(options, "domain=") {
+			// Site-scoped rule; ignoring the scope would block the domain
+			// globally, so drop it.
+			return false
+		}
+		body := pattern[2:]
+		body = strings.TrimSuffix(body, "^")
+		domain := body
+		path := ""
+		if i := strings.IndexByte(body, '/'); i >= 0 {
+			domain = body[:i]
+			path = body[i:]
+		}
+		if i := strings.IndexAny(domain, "^:*"); i >= 0 {
+			domain = domain[:i]
+		}
+		domain = strings.ToLower(strings.TrimSpace(domain))
+		if domain != "" {
+			rs.insertDomain(domain, path, line)
+			return true
+		}
+		return false
+	}
+	if strings.HasPrefix(line, "@@") {
+		pattern, options := splitFilter(line[2:])
+		if strings.Contains(options, "domain=") {
+			return false
+		}
+		switch strings.TrimSpace(pattern) {
+		case "", "*", ".", "/":
+			return false
+		}
+		if re, err := abpToRegex(pattern); err == nil {
+			rs.exceptions = append(rs.exceptions, regexRule{re: re, text: line})
+			return true
+		}
+		return false
+	}
+	if idx := strings.Index(line, "##"); idx >= 0 {
+		rs.addCosmetic(line[:idx], line[idx+2:])
+		return true
+	}
+	// Generic filters with a $domain= scope must be skipped: dropping the
+	// option suffix would make them match unrelated URLs (that was blocking
+	// every '.com/' URL, including example.com).
+	pattern, options := splitFilter(line)
+	if strings.Contains(options, "domain=") {
+		return false
+	}
+	// Rules like `*$ping,third-party` match everything once the option
+	// (which we cannot evaluate) is removed.
+	switch strings.TrimSpace(pattern) {
+	case "", "*", ".", "/":
+		return false
+	}
+	// generic pattern
+	if re, err := abpToRegex(pattern); err == nil {
+		rs.regex = append(rs.regex, regexRule{re: re, text: line})
+		return true
+	}
+	return false
+}
+
 // parse parses filter list content into rs and returns the number of rules added.
 func (rs *ruleSet) parse(content, ruleTag string) int {
 	count := 0
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "[") {
-			continue
-		}
-		// hosts format
-		if strings.HasPrefix(line, "0.0.0.0 ") || strings.HasPrefix(line, "127.0.0.1 ") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && !strings.HasPrefix(fields[1], "#") {
-				rs.insertDomain(fields[1], "", line)
-				count++
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "||") {
-			pattern, options := splitFilter(line)
-			if strings.Contains(options, "domain=") {
-				// Site-scoped rule; ignoring the scope would block the domain
-				// globally, so drop it.
-				continue
-			}
-			body := pattern[2:]
-			body = strings.TrimSuffix(body, "^")
-			domain := body
-			path := ""
-			if i := strings.IndexByte(body, '/'); i >= 0 {
-				domain = body[:i]
-				path = body[i:]
-			}
-			if i := strings.IndexAny(domain, "^:*"); i >= 0 {
-				domain = domain[:i]
-			}
-			domain = strings.ToLower(strings.TrimSpace(domain))
-			if domain != "" {
-				rs.insertDomain(domain, path, line)
-				count++
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "@@") {
-			pattern, options := splitFilter(line[2:])
-			if strings.Contains(options, "domain=") {
-				continue
-			}
-			switch strings.TrimSpace(pattern) {
-			case "", "*", ".", "/":
-				continue
-			}
-			if re, err := abpToRegex(pattern); err == nil {
-				rs.exceptions = append(rs.exceptions, regexRule{re: re, text: line})
-				count++
-			}
-			continue
-		}
-		if idx := strings.Index(line, "##"); idx >= 0 {
-			rs.addCosmetic(line[:idx], line[idx+2:])
-			count++
-			continue
-		}
-		// Generic filters with a $domain= scope must be skipped: dropping the
-		// option suffix would make them match unrelated URLs (that was blocking
-		// every '.com/' URL, including example.com).
-		pattern, options := splitFilter(line)
-		if strings.Contains(options, "domain=") {
-			continue
-		}
-		// Rules like `*$ping,third-party` match everything once the option
-		// (which we cannot evaluate) is removed.
-		switch strings.TrimSpace(pattern) {
-		case "", "*", ".", "/":
-			continue
-		}
-		// generic pattern
-		if re, err := abpToRegex(pattern); err == nil {
-			rs.regex = append(rs.regex, regexRule{re: re, text: line})
+		if rs.parseLine(scanner.Text()) {
 			count++
 		}
 	}
 	return count
+}
+
+// isLocalHostName reports whether a hosts-file entry is a loopback/local name
+// (blocking those would break localhost resolution on the device).
+func isLocalHostName(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	switch h {
+	case "localhost", "localhost.localdomain", "local", "broadcasthost",
+		"ip6-localhost", "ip6-loopback", "0.0.0.0":
+		return true
+	}
+	if net.ParseIP(h) != nil {
+		return true
+	}
+	return !strings.Contains(h, ".")
 }
 
 func (rs *ruleSet) insertDomain(domain, path, ruleText string) {
@@ -481,91 +463,7 @@ func (rs *ruleSet) insertDomain(domain, path, ruleText string) {
 	}
 }
 
-// ---------- persistence / update ----------
-
-func listFile(dir, name string) string {
-	safe := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			return r
-		}
-		return '_'
-	}, name)
-	return filepath.Join(dir, safe+".txt")
-}
-
-// Load parses previously saved filter lists from disk.
-func (e *Engine) Load() error {
-	if err := os.MkdirAll(e.dir, 0o755); err != nil {
-		return err
-	}
-	rs := newRuleSet()
-	counts := map[string]int{}
-	for _, l := range e.lists {
-		data, err := os.ReadFile(listFile(e.dir, l.Name))
-		if err != nil {
-			continue
-		}
-		counts[l.Name] = rs.parse(string(data), l.Name)
-	}
-	e.mu.Lock()
-	e.rs = rs
-	for i := range e.lists {
-		if c, ok := counts[e.lists[i].Name]; ok {
-			e.lists[i].Count = c
-		}
-	}
-	e.mu.Unlock()
-	return nil
-}
-
-// Update downloads enabled filter lists, caches them to disk, and reloads rules.
-func (e *Engine) Update() error {
-	if err := os.MkdirAll(e.dir, 0o755); err != nil {
-		return err
-	}
-	lists := e.Lists()
-	counts := map[string]int{}
-	for _, l := range lists {
-		content, err := e.fetch(l.URL)
-		if err != nil {
-			log.Printf("fetch %s failed: %v", l.Name, err)
-			// fall back to cached copy
-			if data, rerr := os.ReadFile(listFile(e.dir, l.Name)); rerr == nil {
-				content = string(data)
-			} else {
-				continue
-			}
-		} else {
-			_ = os.WriteFile(listFile(e.dir, l.Name), []byte(content), 0o644)
-		}
-		rs := newRuleSet()
-		counts[l.Name] = rs.parse(content, l.Name)
-	}
-
-	// Rebuild a combined rule set from all cached lists.
-	rs := newRuleSet()
-	totalCounts := map[string]int{}
-	for _, l := range lists {
-		if !l.Enabled {
-			continue
-		}
-		data, err := os.ReadFile(listFile(e.dir, l.Name))
-		if err != nil {
-			continue
-		}
-		totalCounts[l.Name] = rs.parse(string(data), l.Name)
-	}
-
-	e.mu.Lock()
-	e.rs = rs
-	for i := range e.lists {
-		if c, ok := totalCounts[e.lists[i].Name]; ok {
-			e.lists[i].Count = c
-		}
-	}
-	e.mu.Unlock()
-	return nil
-}
+// ---------- remote fetch ----------
 
 func (e *Engine) fetch(rawURL string) (string, error) {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)

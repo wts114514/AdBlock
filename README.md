@@ -22,17 +22,32 @@ are written in **Go** with zero third-party dependencies.
 - **Rule engine:** a reversed-label **suffix trie** for domain rules plus a
   **regex** matcher for ABP/uBO patterns. Supports `||domain^`, `||domain/path`,
   `/regex/` (with `$options`), `@@` exceptions and `##` cosmetic filters.
-- **Auto-updating filter subscriptions:** EasyList, EasyPrivacy, AdGuard Base,
-  AdGuard DNS Filter, Peter Lowe's list and AdAway (hosts) are subscribed by
-  default and refreshed from disk / network.
+- **Auto-updating filter subscriptions:** 16 public lists (EasyList, EasyPrivacy,
+  AdGuard Base/DNS/Mobile/Tracking/Annoyances/URL-Tracking, Peter Lowe's, AdAway,
+  Fanboy's Annoyance & Social, EasyList Cookie, KADhosts, URLhaus, NoCoin) are
+  subscribed by default. Every enabled list is merged and **deduplicated per rule
+  line** (normalized + hashed) before loading; per-list failures never block the
+  others.
+- **Subscription management:** add custom lists (validated + downloaded before
+  saving), enable/disable, rename, refresh a single list, delete custom ones and
+  see raw/unique/duplicate rule counters.
 - **DNS interception** (optional): a minimal UDP DNS forwarder that returns
-  `0.0.0.0` for blocked hosts.
+  `0.0.0.0` / `::` for blocked hosts.
 - **Element hiding:** cosmetic rules are injected as `<style>` into HTML responses.
+- **Element picker (desktop):** with MITM active and the Root CA trusted, a
+  picker script is injected into pages; click an element to generate a selector
+  (`#id` → stable classes → `tag[attr]` → CSS path) and save a
+  `example.com##.ad-box` rule that applies immediately.
+- **Windows TUN mode:** a WinTun adapter takes over all IPv4 traffic with a
+  default route, hijacks DNS to the local resolver, sniffs SNI/Host for domain
+  matching, restores routing on exit, cleans stale routes at startup and falls
+  back to the system proxy if the tunnel fails.
 - **System integration:** one-click system proxy (Windows registry / macOS
   `networksetup`), launch-at-startup (HKCU Run / LaunchAgent), and Root CA
   install helpers.
 - **Dashboard UI:** global toggle, live request log (long-polled), block/allow
-  counters, per-list rule counts and filter-list management.
+  counters, interception-mode switch, element picker, filter-list management and
+  English/Chinese i18n.
 - **System tray** with open/quit actions.
 
 ---
@@ -190,12 +205,24 @@ pointing at the app config directory; on exit the sidecar is killed.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET  | `/api/status`      | enabled flag, rule count, version |
+| GET  | `/api/status`      | enabled flag, rule count, version, mode, MITM/CA state |
 | GET  | `/api/stats`       | blocked / allowed / bytes counters |
 | GET  | `/api/logs?after=N`| ring-buffered request log (id > N) |
 | POST | `/api/toggle`      | `{ "enabled": bool, "addr": "..."}` |
-| GET  | `/api/rules`       | subscribed filter lists + counts |
-| POST | `/api/rules`       | enable/disable a list by name |
+| GET  | `/api/rules`       | subscriptions + dedup stats + rule total |
+| POST | `/api/rules`       | enable/disable a list by `id` (or `name`) |
+| GET  | `/api/subscriptions` | all subscriptions with `dedup {raw, unique, duplicates}` |
+| POST | `/api/subscriptions` | `{ "title", "url" }` — validated + downloaded before saving |
+| PUT  | `/api/subscriptions/:id` | `{ "enabled"?, "title"? }` |
+| DELETE | `/api/subscriptions/:id` | remove a custom subscription |
+| POST | `/api/subscriptions/:id/refresh` | re-download one subscription |
+| GET  | `/api/cosmetic-rules` | custom element-hiding rules |
+| POST | `/api/cosmetic-rules` | `{ "domain", "selector" }` |
+| DELETE | `/api/cosmetic-rules/:id` | remove a custom rule |
+| GET  | `/api/picker`      | element-picker armed state |
+| POST | `/api/picker`      | `{ "enabled": bool }` (5 minute window) |
+| GET  | `/api/tun`         | TUN support / running / admin state |
+| POST | `/api/tun`         | `{ "enabled": bool }` — start/stop TUN mode |
 | POST | `/api/update`      | refresh all enabled filter lists |
 | GET  | `/api/cert`        | download the Root CA (PEM) |
 | POST | `/api/install-ca`  | install the Root CA into the OS trust store |
@@ -204,6 +231,49 @@ pointing at the app config directory; on exit the sidecar is killed.
 | GET  | `/api/autostart`   | current autostart state |
 | POST | `/api/autostart`   | `{ "enabled": bool }` |
 | GET  | `/api/element.css?host=<host>` | cosmetic CSS for a host |
+
+### Element picker transport
+
+Pages cannot call `http://127.0.0.1:8081` from an `https://` origin (mixed
+content), so the injected picker script posts to a **same-origin** path
+`/__adblock/cosmetic`. The proxy answers that path itself instead of forwarding
+it upstream, and the script hides the element immediately with an inline
+`<style>`.
+
+---
+
+## Windows TUN mode
+
+TUN mode is implemented with `golang.zx2c4.com/wintun` (`backend/tun_windows.go`)
+— no custom WFP driver, no kernel signing.
+
+1. `wintun.dll` is loaded from the app directory or `resources/wintun.dll`
+   (`bundle.resources` in `src-tauri/tauri.windows.conf.json`; CI downloads the
+   official 0.14.1 build into `src-tauri/resources/`).
+2. The adapter **AdBlock TUN** gets `10.8.0.1/24`, DNS `10.8.0.2` and a
+   `0.0.0.0/0` default route, so all IPv4 traffic enters the tunnel.
+3. UDP/53 is hijacked to the local resolver (`127.0.0.1:5353`) for domain
+   blocking. TCP flows are sniffed for TLS SNI / HTTP `Host`, matched against the
+   same rule engine, dropped when blocked and otherwise relayed upstream.
+4. Outbound sockets are bound to the physical adapter address so relayed traffic
+   cannot loop back into the tunnel.
+5. Routing safety:
+   - normal exit removes the TUN default route, re-adds any missing original
+     default route and removes the virtual adapter;
+   - startup deletes stale `AdBlock TUN` routes/adapters left by a crash;
+   - a watchdog restarts the default route if it disappears and falls back to the
+     system proxy if the tunnel fails, so the machine never loses connectivity.
+6. The Windows executable manifest requests `requireAdministrator`
+   (`src-tauri/windows-app-manifest.xml` via `tauri-build`); the UI disables TUN
+   mode when the process is not elevated.
+
+Verify on a real machine:
+
+```powershell
+route print -4            # 0.0.0.0/0 must point at the AdBlock TUN interface
+# ... quit AdBlock (or kill it), then:
+route print -4            # original default route restored, adapter gone
+```
 
 ---
 
@@ -216,7 +286,8 @@ Push a `v*` tag (or run the workflow manually with a version input) to run
    `package-lock.json`, so bundles are named `AdBlock_<version>_...`
    (e.g. `AdBlock_1.0.9_x64-setup.exe`).
 2. Four platforms build in parallel:
-   - Windows x64 → NSIS `.exe` + WiX `.msi`
+   - Windows x64 → NSIS `.exe` + WiX `.msi` (the official `wintun.dll` 0.14.1 is
+     downloaded into `src-tauri/resources/` and bundled as a Tauri resource)
    - Linux x64 → `.deb` + `.AppImage`
    - macOS arm64 / x86_64 → `.dmg`
    - Android arm64 + x86_64 → signed `.apk` with the Go backend packaged as
@@ -227,7 +298,8 @@ Push a `v*` tag (or run the workflow manually with a version input) to run
    grants VPN consent, and runs
    [android_smoke_test.sh](scripts/android_smoke_test.sh): it asserts the Go
    backend started, DNS/HTTP are reachable, HTTPS CONNECT through the proxy
-   works and a blocked domain is recorded in the dashboard stats/logs.
+   works, the subscription dedup stats show `raw > unique > 0` and a blocked
+   domain is recorded in the dashboard stats/logs.
    Logs and screenshots are uploaded as the `android-smoke-evidence` artifact.
 5. `softprops/action-gh-release@v2` publishes a GitHub Release named after the
    tag and attaches every installer (only when the smoke test passed).

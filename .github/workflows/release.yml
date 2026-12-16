@@ -87,6 +87,15 @@ jobs:
             go build -trimpath -ldflags="-s -w" \
               -o ../src-tauri/binaries/adblock-backend-x86_64-pc-windows-msvc.exe .
 
+      - name: Bundle wintun.dll
+        shell: bash
+        run: |
+          set -e
+          mkdir -p src-tauri/resources
+          curl -fsSL -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          unzip -o -j wintun.zip "wintun/bin/amd64/wintun.dll" -d src-tauri/resources
+          ls -l src-tauri/resources/wintun.dll
+
       - name: Build Tauri bundle
         shell: bash
         run: npx tauri build --bundles nsis,msi

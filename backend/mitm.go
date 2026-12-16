@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -228,6 +229,7 @@ type Proxy struct {
 	logs      *LogBuffer
 	enable    *atomic.Bool
 	mitm      bool
+	picker    *pickerState
 	transport *http.Transport
 }
 
@@ -339,6 +341,12 @@ func copyHeader(dst, src http.Header) {
 }
 
 func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, scheme string) {
+	// The element picker talks to the proxy through same-origin URLs so the
+	// browser never has to cross from https:// to the http API port.
+	if strings.HasPrefix(r.URL.Path, "/__adblock/") {
+		p.handleLocal(w, r)
+		return
+	}
 	host := r.Host
 	if host == "" {
 		host = r.URL.Host
@@ -373,19 +381,27 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, scheme string
 	}
 	defer resp.Body.Close()
 
-	// Element hiding: inject CSS into HTML responses.
+	// Element hiding: inject CSS and, while armed, the element picker.
 	body := resp.Body
-	var injected bool
-	if strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
-		if css := p.engine.CSSFor(host); css != "" {
+	contentType := resp.Header.Get("Content-Type")
+	encoded := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
+	if strings.Contains(contentType, "text/html") && (encoded == "" || encoded == "identity") {
+		css := p.engine.CSSFor(host)
+		picker := p.picker != nil && p.picker.armed()
+		if css != "" || picker {
 			if data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20)); err == nil {
-				body = io.NopCloser(strings.NewReader(injectStyle(string(data), css)))
-				injected = true
+				html := string(data)
+				if css != "" {
+					html = injectStyle(html, css)
+				}
+				if picker {
+					html = injectPicker(html)
+				}
+				body = io.NopCloser(strings.NewReader(html))
 				resp.Header.Del("Content-Length")
 			}
 		}
 	}
-	_ = injected
 
 	copyHeader(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
@@ -395,6 +411,53 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request, scheme string
 	p.stats.AddAllowed()
 	p.stats.AddBytes(cw.n)
 	p.logs.Append(LogEntry{Method: r.Method, Host: host, Path: r.URL.Path, Scheme: scheme, Status: resp.StatusCode, Blocked: false, Bytes: cw.n})
+}
+
+// handleLocal serves the element picker's same-origin callbacks. Requests for
+// /__adblock/* are answered here instead of being forwarded upstream.
+func (p *Proxy) handleLocal(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	switch r.URL.Path {
+	case "/__adblock/cosmetic":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"POST required"}`))
+			return
+		}
+		var body struct {
+			Domain   string `json:"domain"`
+			Selector string `json:"selector"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"invalid json"}`))
+			return
+		}
+		if body.Domain == "" {
+			body.Domain = hostOnly(r.Host)
+		}
+		rule, err := p.engine.AddCosmeticRule(body.Domain, body.Selector)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		p.logs.Append(LogEntry{
+			Scheme:  "cosmetic",
+			Host:    rule.Domain,
+			Blocked: true,
+			Rule:    rule.Domain + "##" + rule.Selector,
+		})
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "id": rule.ID, "rule": rule})
+	case "/__adblock/picker/off":
+		if p.picker != nil {
+			p.picker.arm(false)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"ok":false,"error":"not found"}`))
+	}
 }
 
 func injectStyle(html, css string) string {

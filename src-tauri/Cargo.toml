@@ -1,6 +1,6 @@
 [package]
 name = "adblock"
-version = "1.0.0"
+version = "1.0.11"
 description = "AdBlock — a local MITM ad and tracker blocker"
 authors = ["wts114514"]
 edition = "2021"

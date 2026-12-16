@@ -28,7 +28,7 @@ func main() {
 	proxyAddr := flag.String("proxy", ":8080", "HTTP/HTTPS (MITM) proxy listen address")
 	apiAddr := flag.String("api", ":8081", "HTTP API listen address")
 	dataDir := flag.String("datadir", defaultDataDir(), "data directory for CA cert and filter lists")
-	dnsAddr := flag.String("dns", "", "optional DNS interception server listen address (e.g. :5353)")
+	dnsAddr := flag.String("dns", "127.0.0.1:5353", "DNS interception server listen address (empty = disabled)")
 	systemProxy := flag.Bool("sysproxy", false, "enable system proxy on startup")
 	mitmEnabled := flag.Bool("mitm", true, "enable HTTPS MITM interception (false = plain CONNECT tunnel)")
 	flag.Parse()
@@ -87,7 +87,23 @@ func main() {
 		_ = SetSystemProxy(true, "127.0.0.1"+*proxyAddr)
 	}
 
-	api := newAPI(proxy, *dataDir)
+	tun := newTunController(engine, stats, logs, *dataDir)
+	// Remove routes/adapters left behind by a previous crash before doing
+	// anything else, otherwise a stale default route would black-hole traffic.
+	tun.CleanupStale()
+
+	api := newAPI(proxy, *dataDir, tun)
+
+	if api.settings.Mode == "tun" {
+		if err := tun.Start(); err != nil {
+			log.Printf("TUN start failed (%v); falling back to system proxy", err)
+			api.settings.Mode = "system"
+			_ = api.settings.save(*dataDir)
+			_ = SetSystemProxy(true, "127.0.0.1"+*proxyAddr)
+		} else {
+			_ = SetSystemProxy(false, "")
+		}
+	}
 
 	proxySrv := &http.Server{Addr: *proxyAddr, Handler: proxy, ReadHeaderTimeout: 60 * time.Second}
 	apiSrv := &http.Server{Addr: *apiAddr, Handler: api.mux, ReadHeaderTimeout: 10 * time.Second}
@@ -119,6 +135,8 @@ func main() {
 	<-stop
 	log.Printf("shutting down gracefully")
 
+	// Restore networking first: drop TUN routes, then disable the system proxy.
+	tun.Stop()
 	// Best-effort: disable system proxy on exit if we enabled it.
 	_ = SetSystemProxy(false, "")
 

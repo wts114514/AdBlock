@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { LogEntry } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 
 function methodColor(method: string): string {
   switch (method) {
@@ -15,6 +16,7 @@ function methodColor(method: string): string {
 }
 
 export default function RequestLog({ logs }: { logs: LogEntry[] }) {
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
 
@@ -37,9 +39,9 @@ export default function RequestLog({ logs }: { logs: LogEntry[] }) {
     <div>
       <div className="mb-2 flex items-center justify-between">
         <div className="text-sm font-medium text-zinc-300">
-          Live requests
+          {t("liveRequests")}
           <span className="ml-2 text-xs text-zinc-500">
-            {logs.length} shown · {blocked} blocked
+            {logs.length} {t("shown")} · {blocked} {t("blocked")}
           </span>
         </div>
         <label className="flex items-center gap-1.5 text-xs text-zinc-500">
@@ -49,7 +51,7 @@ export default function RequestLog({ logs }: { logs: LogEntry[] }) {
             onChange={(e) => setAutoScroll(e.target.checked)}
             className="accent-accent"
           />
-          auto-scroll
+          {t("autoScroll")}
         </label>
       </div>
       <div
@@ -59,7 +61,7 @@ export default function RequestLog({ logs }: { logs: LogEntry[] }) {
       >
         {logs.length === 0 ? (
           <div className="flex h-full items-center justify-center text-zinc-600">
-            No traffic yet. Enable the system proxy to start capturing requests.
+            {t("noTraffic")}
           </div>
         ) : (
           <table className="w-full border-collapse">
@@ -79,7 +81,7 @@ export default function RequestLog({ logs }: { logs: LogEntry[] }) {
                   </td>
                   <td className="whitespace-nowrap px-2 py-1 text-right">
                     {e.blocked ? (
-                      <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-red-300">blocked</span>
+                      <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-red-300">{t("blocked")}</span>
                     ) : (
                       <span className="text-zinc-500">{e.status || "—"}</span>
                     )}
